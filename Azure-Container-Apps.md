@@ -34,12 +34,12 @@ Azure Container Apps Environment (ats-env)
 
 | 項目 | 值 |
 |------|----|
-| 資源群組 | `ats-rg` |
+| 資源群組 | `<RESOURCE_GROUP>` |
 | 地區 | Japan East |
-| 環境名稱 | `ats-env` |
-| Container Registry | `atsregf89434` |
+| 環境名稱 | `<CONTAINER_APP_ENV>` |
+| Container Registry | `<ACR_NAME>` |
 | 前端 App 名稱 | `ats-web` |
-| 前端網址 | https://ats-web.yellowsea-0d835078.japaneast.azurecontainerapps.io |
+| 前端網址 | `https://<APP_NAME>.<UNIQUE_ID>.japaneast.azurecontainerapps.io` |
 
 ---
 
@@ -73,17 +73,17 @@ Container Apps 支援根據 HTTP 流量、CPU、記憶體或自訂指標自動�
 
 ```bash
 # 查看所有 Container Apps
-az containerapp list --resource-group ats-rg --output table
+az containerapp list --resource-group <RESOURCE_GROUP> --output table
 
 # 查看前端 App 詳細資訊
-az containerapp show --name ats-web --resource-group ats-rg
+az containerapp show --name <APP_NAME> --resource-group <RESOURCE_GROUP>
 
 # 查看前端 App 日誌
-az containerapp logs show --name ats-web --resource-group ats-rg --follow
+az containerapp logs show --name <APP_NAME> --resource-group <RESOURCE_GROUP> --follow
 
 # 手動更新 image
 az containerapp update \
-  --name ats-web \
-  --resource-group ats-rg \
+  --name <APP_NAME> \
+  --resource-group <RESOURCE_GROUP> \
   --image <ACR_NAME>.azurecr.io/ats-web:latest
 ```
