@@ -186,9 +186,15 @@ getJobs() {
 }
 ```
 
-所有 Angular service 都只使用 `environment.apiUrl`（`/api`），後端真實域名只寫在 Nginx 設定裡。
+所有 Angular service 都只使用 `environment.apiUrl`（`/api`），後端真實域名**理論上**只該寫在 Nginx 設定裡。
 
-**這樣設計的原因**：
+> [WARNING] **但這裡有個矛盾**。
+>
+> `environment.ts` 裡確實也寫了 `microserviceUrls`，雖然沒被任何 service import，但它存在於前端程式碼倉庫裡。換句話說：**「後端 URL 只寫在 Nginx」這個原則並沒有被嚴格執行**，Nginx 的 entrypoint.sh 和前端 environment.ts 各自有一份副本。
+>
+> 這是「做一半」的另一個證據：前端 service 不知道 URL，但前端倉庫知道。真正的隔離應該是後端 URL **完全不該出現在前端 repo** 裡。
+
+**這樣設計的原因**（以及為什麼不該讓前端直接打後端）：
 
 1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
 2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
