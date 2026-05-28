@@ -16,13 +16,14 @@
 
 這三件事的生命週期完全不同：
 
-| 項目 | 性質 | 多久變一次 |
-|------|------|----------|
-| nginx.conf 靜態設定 | 不變 | 幾個月才改一次 |
-| 後端 URL | 很少變 | 服務遷移時才改 |
-| IAM Token | 動態 | 每 60 分鐘過期 |
+| 項目 | 性質 | 多久變一次 | 正確處理方式 |
+|------|------|----------|-------------|
+| nginx.conf 靜態設定 | 不變 | 幾個月才改一次 | image 內建或啟動時產生 |
+| 後端 URL | 半動態 | 服務遷移時才改 | 環境變數注入，啟動時套入 template |
+| IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
+| Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
-**正確的設計應該是**：nginx.conf 完全靜態，**token 由平台自動處理**（GCP Workload Identity 自動附加 Service Account Token），後端 URL 用環境變數注入。
+**正確的設計應該是**：`nginx.conf` 保持相對靜態，只負責 routing、static files、proxy 規則。後端 URL 由環境變數在容器啟動時注入。IAM token 不能寫死在 `nginx.conf`，也不能期待 GCP 自動附加到 Nginx 的 outbound request；正確做法是讓運行在 GCP 內的代理層使用綁定的 service account，透過 metadata server 取得 Cloud Run backend 所需的 ID token，並在轉發 `/api/*` 時加上 `Authorization` header。
 
 ---
 
@@ -70,15 +71,20 @@ microserviceUrls: {
 
 | 方案 | 正確程度 | 說明 | 核心差異 |
 |------|---------|------|----------|
-| **方案 C** | **正確做法** | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | **不需要自己抓 token**。GCP 自動在 metadata service 提供身份，後端認證由平台處理 |
-| **方案 A** | 次佳折衷 | 如果環境限制無法使用 Workload Identity | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
+| **方案 C** | **正確做法** | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | GCP 提供 **metadata service**（`169.254.169.254`）讓容器取得 service account 的 ID token，但**不會自動附加到 Nginx 的 outbound request**。代理層仍需主動抓取 token 並放進 header |
+| **方案 A** | 次佳折衷 | 如果環境限制無法使用 Workload Identity（或 Nginx 不支援動態抓取） | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
 | **方案 B** | 另一條路 | 不想讓 Nginx 管任何 token | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN |
 
-> [INFO] **方案 C 才是 GCP 原生的最佳實踐**。Cloud Run 預設啟用 Workload Identity，metadata service（`169.254.169.254`）會自動提供 service account 的 token，**不需要 entrypoint.sh 自己抓**。
+> [INFO] **方案 C 才是 GCP 原生的最佳實踐**。Cloud Run 預設啟用 Workload Identity，metadata service 會提供 service account 身份。
 >
-> 當初的 entrypoint.sh 幾百行在模擬 Workload Identity，但其實平台已經內建。這就像「自己造輪子，但 GCP 已經把輪子裝好了」。
+> 但**重要限制**：純 open-source Nginx 本身不擅長「每次 request 前動態取得/刷新 Google ID token」。所以如果選方案 C，常見做法是：
+> - Nginx + sidecar/token helper（Cloud Run 支援 multi-container）
+> - Nginx + Lua/njs 模組自行取 metadata token
+> - 用輕量 BFF/API Gateway 取代 Nginx 做 `/api/*` proxy
+>
+> 當初的 entrypoint.sh 幾百行在做「取得 token → 寫入 nginx.conf → reload」這個循環，其實就是在模擬 sidecar 的工作，但做在 shell script 裡很脆弱。
 
-**方案 A 的具體做法**（如果當初不能用 Workload Identity 才需要）：
+**方案 A 的具體做法**（如果當初選了純 Nginx，需要手工管理 token）：
 
 ```nginx
 # nginx.conf（靜態，不變）
