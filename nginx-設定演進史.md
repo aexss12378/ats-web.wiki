@@ -6,15 +6,9 @@
 
 ## 最初：GCP Cloud Run + IAM Token
 
-### 背景
+專案一開始就在 GCP Cloud Run，前後端都是 Cloud Run 服務。GCP 的後端預設啟用 IAM 驗證，沒帶 token 的 request 會被拒絕。所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
 
-專案一開始就在 GCP Cloud Run。前後端都用 Cloud Run 部署。GCP 的後端服務預設啟用了 IAM 驗證——沒帶 token 的 request 會被拒絕。
-
-所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
-
-### 核心問題
-
-這個 token 每 **60 分鐘過期**，必須一直更新。
+這個 token 每 **60 分鐘過期**，必須持續更新。
 
 ### 當時的做法
 
@@ -62,9 +56,8 @@ done
 
 ### 為什麼不讓前端直接呼叫後端 URL
 
-當初所有後端 Cloud Run 都有獨立的公網 URL（如 `https://job-service-xxx.run.app`），但我們**不應該讓瀏覽器知道這些 URL**。
+當初所有後端 Cloud Run 都有獨立的公網 URL（如 `https://job-service-xxx.run.app`），但我們**不應該讓瀏覽器知道這些 URL**。原因有三：
 
-原因：
 1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
 2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
 3. **統一控管** — 驗證、授權、限流、監控都在一個點（Nginx 或 Gateway）處理
