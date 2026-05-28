@@ -67,12 +67,23 @@ microserviceUrls: {
 | IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
 | Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
-| 分組 | 方案 | 定位 | 說明 | 核心差異 |
-|------|------|------|------|----------|
-| **代理與認證分開** | **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務 | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF |
-| **代理與認證分開** | **B** | 全托管 | 不想自己管任何 proxy | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN |
-| **Nginx 兼任代理與認證** | **C** | GCP 原生 | Nginx 容器綁定 SA，用 Workload Identity 從 metadata server 抓 token | 平台提供身份，但**仍需自行抓取並附加 token** |
-| **Nginx 兼任代理與認證** | **A** | 最小改動 | 必須用純 Nginx 時的折衷 | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
+**方案一：代理與認證分開**
+
+這是推薦的架構方向：Nginx 只管靜態檔案，proxy 和身份認證交給專職的服務。
+
+| 方案 | 定位 | 說明 | 核心差異 |
+|------|------|------|----------|
+| **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF |
+| **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 全託管 Gateway，靜態檔案放 Cloud Storage + CDN |
+
+**方案二：Nginx 兼任代理與認證**
+
+如果堅持只用 Nginx，這兩個方案在單一容器內解決問題：
+
+| 方案 | 定位 | 說明 | 核心差異 |
+|------|------|------|----------|
+| **C** | GCP 原生 | Nginx 容器綁定 SA，用 Workload Identity 從 metadata server 抓 token | 平台提供身份，但**仍需自行抓取並附加 token** |
+| **A** | 最小改動 | 必須用純 Nginx 時的折衷 | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
 
 > [INFO] **方案 D 是實務上最乾淨的做法**。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
 >
