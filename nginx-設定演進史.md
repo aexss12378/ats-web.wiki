@@ -67,15 +67,33 @@ microserviceUrls: {
 
 ---
 
-### 正確修正：三種方案
+### 正確修正：四種方案
 
 | 方案 | 正確程度 | 說明 | 核心差異 |
 |------|---------|------|----------|
-| **方案 C** | **正確做法** | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | GCP 提供 **metadata service**（`169.254.169.254`）讓容器取得 service account 的 ID token，但**不會自動附加到 Nginx 的 outbound request**。代理層仍需主動抓取 token 並放進 header |
-| **方案 A** | 次佳折衷 | 如果環境限制無法使用 Workload Identity（或 Nginx 不支援動態抓取） | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
-| **方案 B** | 另一條路 | 不想讓 Nginx 管任何 token | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN |
+| **方案 D（推薦）** | **最乾淨** | **BFF / API Proxy**：部署一個專職的 proxy 服務（例如輕量 Python/Node.js） | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF。BFF 可以正確快取與刷新 token |
+| **方案 C** | 正確做法 | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | 但仍需 entrypoint.sh 或 sidecar 抓 token。純 Nginx 不會自動附加 token |
+| **方案 A** | 次佳折衷 | 如果必須用純 Nginx | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
+| **方案 B** | 另一條路 | 不想自己管任何 proxy | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN |
 
-> [INFO] **方案 C 才是 GCP 原生的最佳實踐**。Cloud Run 預設啟用 Workload Identity，metadata service 會提供 service account 身份。
+> [INFO] **方案 D 是實務上最乾淨的做法**。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
+>
+> BFF 架構：
+> ```
+> Browser
+>   ↓ /api/*
+> Angular / Nginx（只 serve 靜態）
+>   ↓
+> BFF Cloud Run（綁定 bff-sa，去 metadata server 抓 token）
+>   ↓ 帶 ID token
+> Backend Cloud Run（只允許 bff-sa invoke）
+> ```
+>
+> 權限設計：`backend-service` 把 `roles/run.invoker` 授予給 `bff-sa`。BFF 程式碼打 `169.254.169.254` 取得 audience 為 backend URL 的 ID token，附加到 outbound request。
+>
+> 這樣 token 管理寫在程式碼裡（可以單元測試），不是 shell script 拼字串。
+
+> [INFO] **方案 C 才是 GCP 原生的最佳實踐**（如果你堅持只用 Nginx）。Cloud Run 預設啟用 Workload Identity，metadata server 會提供 service account 身份。
 >
 > 但即使綁定 SA，**Nginx 仍需負責抓 token 並加進 header**。常見進階做法是 sidecar：一個小容器專門抓 token、刷新、寫入 shared volume，Nginx 只讀 token 檔案，保持純粹。
 >
