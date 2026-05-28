@@ -81,7 +81,7 @@ microserviceUrls: {
 - **職責分離清楚**：Nginx 做它擅長的（serve 靜態檔案、SPA routing），BFF 做它擅長的（proxy、token 管理、快取）
 - **token 可測試**：BFF 的 token 管理寫在程式碼裡，可以單元測試、可以正確快取與提前刷新
 - **Nginx 完全靜態**：設定檔不需要 reload，container 啟動後就不再動
-- **減少攻擊面**：Nginx **不持有能打後端的憑證**。即使 Nginx 被入侵，攻擊者最多打到 BFF 這一層，而 BFF 可以設 ingress 限制、獨立監控、獨限速策略。Backend 的 token 完全不暴露在 Nginx 容器中。
+- **減少攻擊面**：Nginx **不持有能打後端的憑證**。即使 Nginx 被入侵，攻擊者最多打到 BFF 這一層；即使 BFF 也被入侵，拿到的也只是單一後端服務的 token，不是全部後端。這是「縱深防禦」——每層只暴露最小權限。
 
 **缺點**：
 
