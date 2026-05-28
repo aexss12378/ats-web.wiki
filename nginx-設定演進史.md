@@ -63,7 +63,7 @@ microserviceUrls: {
 | 項目 | 性質 | 多久變一次 | 正確處理方式 |
 |------|------|----------|-------------|
 | nginx.conf 靜態設定 | 不變 | 幾個月才改一次 | image 內建或啟動時產生 |
-| 後端 URL | 半動態 | 服務遷移時才改 | 環境變數注入，啟動時套入 template |
+| 後端 URL | 半動態 | 服務遷移時才改 | 環境變數注入。Nginx：envsubst 套入 `nginx.conf` template；BFF：程式碼直接讀取 `os.environ` |
 | IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
 | Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
