@@ -76,6 +76,19 @@ microserviceUrls: {
 | **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF |
 | **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 全託管 Gateway，靜態檔案放 Cloud Storage + CDN |
 
+**優點**：
+
+- **職責分離清楚**：Nginx 做它擅長的（serve 靜態檔案、SPA routing），BFF 做它擅長的（proxy、token 管理、快取）
+- **token 可測試**：BFF 的 token 管理寫在程式碼裡，可以單元測試、可以正確快取與提前刷新
+- **Nginx 完全靜態**：設定檔不需要 reload，container 啟動後就不再動
+- **減少攻擊面**：前端 container（Nginx）不需要綁定 SA、不需要 metadata server 權限
+
+**缺點**：
+
+- **多一個服務**：需要額外部署 BFF Cloud Run（方案 D）或付 Cloud Endpoints 費用（方案 B）
+- **多一次 network hop**：Browser → Nginx → BFF → Backend，延遲增加一層
+- **複雜度**：需要維護 BFF 程式碼（方案 D）或學習 Cloud Endpoints 設定（方案 B）
+
 **方案二：Nginx 兼任代理與認證**
 
 如果堅持只用 Nginx，這兩個方案在單一容器內解決問題：
