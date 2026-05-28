@@ -98,6 +98,20 @@ microserviceUrls: {
 | **C** | GCP 原生 | Nginx 容器綁定 SA，用 Workload Identity 從 metadata server 抓 token | 平台提供身份，但**仍需自行抓取並附加 token** |
 | **A** | 最小改動 | 必須用純 Nginx 時的折衷 | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
 
+**優點**：
+
+- **單一容器**：Nginx 兼任所有角色，不需要額外部署 BFF 或 Cloud Endpoints
+- **架構簡單**：Browser → Nginx → Backend，network hop 最少
+- **費用低**：不需要額外的 Cloud Run instance 或 Cloud Endpoints 計費
+- **部署快**：一個 Dockerfile、一個 container image 就搞定
+
+**缺點**：
+
+- **token 管理脆弱**：寫在 shell script 裡（或 sidecar 裡），不容易測試、不容易除錯、reload 瞬間可能丟 request
+- **職責混亂**：Nginx 同時管靜態檔案、proxy、身份認證，一個改動可能影響全部
+- **綁定平台**：方案 C 的 Workload Identity 是 GCP 專屬，搬到 Azure 或 AWS 要重寫整套機制
+- **攻擊面較大**：前端 container 必須綁定 SA、可以打 metadata server、持有有效 token
+
 > [INFO] **方案 D 是實務上最乾淨的做法**。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
 >
 > BFF 架構：
