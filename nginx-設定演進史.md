@@ -259,18 +259,6 @@ getJobs() {
 
 所以反向代理不只是為了 CORS，更是為了**架構安全**。當初需要 Nginx（或任何 API Gateway）是必然的，只是選了 Nginx 來兼任這個角色。
 
-### 當初可以怎麼做更好（實作層面）
-
-即使選了 Nginx，entrypoint.sh 的實作方式也可以更好。
-
-**核心原則**：靜態的 nginx 設定不應該和動態的 token 混在一起組裝。
-
-| 情況 | 推薦做法 |
-|------|----------|
-| 選了 Nginx + 可以用 Workload Identity | **方案 C**：綁定 GCP Service Account，GCP 自動處理認證。nginx.conf 完全靜態，不需要抓 token、不需要 reload |
-| 選了 Nginx + 不能用 Workload Identity（legacy 環境） | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案。nginx.conf 主體保持靜態 |
-| 不想用 Nginx 管 token | **方案 B**：部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN。**不需要 Nginx** |
-
 ---
 
 ## 第一次改動：離開 GCP，簡化為靜態 template
