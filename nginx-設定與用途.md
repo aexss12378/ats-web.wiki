@@ -17,9 +17,35 @@ Angular 專案經過 `ng build` 產出的是靜態檔案（HTML、CSS、JS）。
 
 ---
 
+---
+
+## 總結：哪些設定必要、哪些是 Azure  workaround
+
+| 設定段落 | 類別 | 不在 Azure 可以刪嗎 |
+|----------|------|-------------------|
+| events | ✅ 必要 | 不要動 |
+| http（mime.types、gzip） | ✅ 必要 | 不要動 |
+| Header Buffer | ⚠️ Azure 特有 | ✅ 可以刪 |
+| server（靜態檔案根目錄、安全標頭） | ✅ 必要 | 不要動 |
+| SPA 路由（try_files） | ✅ 必要 | 不要動 |
+| 快取策略 | ✅ 必要 | 不要動 |
+| 反向代理 + CORS | ✅ 必要 | 不要動 |
+| SSL verify/resolver | ⚠️ Azure 特有 | ✅ 應該刪（更安全） |
+| Health Check | ✅ 必要 | 不要動 |
+| error_log stderr | ⚠️ 容器特有 | 在 VM 可以刪 |
+
 ## nginx.conf 逐段說明
 
-### events 區塊
+下面的設定分兩類：
+
+| 類別 | 段落 | 說明 |
+|------|------|------|
+| **任何平台都必要** | events、mime types、gzip、靜態檔案、SPA 路由、反向代理、CORS、安全標頭、health check | 放 AWS、GCP、自己家 VM 也需要 |
+| **⚠️ Azure 特有 workaround** | Header Buffer、SSL verify/resolver、環境變數 `${PORT}`、error_log stderr | 因為 Azure Container Apps 行為和標準 Nginx 假設不同 |
+
+---
+
+### events 區塊（必要）
 
 ```nginx
 events {
@@ -30,7 +56,7 @@ events {
 - `worker_connections`：每個 Nginx worker process 最多同時處理 1024 個連線。
 - 這是 Nginx 效能的基本參數，對於這個專案的規模足夠。
 
-### http 全域設定
+### http 全域設定（必要）
 
 ```nginx
 http {
@@ -59,7 +85,7 @@ gzip_types text/plain text/css application/json application/javascript text/xml 
 
 > **為什麼需要**：Angular bundle 通常是大型 JS/CSS 檔案，gzip 可以減少 60-80% 傳輸量，直接加快首次載入速度。
 
-#### Header Buffer
+#### Header Buffer（⚠️ Azure 特有）
 
 ```nginx
 large_client_header_buffers 4 32k;
@@ -68,11 +94,11 @@ client_header_buffer_size 4k;
 
 - 控制 Nginx 接收 HTTP request header 的緩衝區大小。
 - 當 URL 很長（例如帶大量 query parameter）或 Cookie 很大時，預設緩衝區可能不夠，會回傳 `414 Request-URI Too Large` 或 `400 Bad Request`。
-- 這個設定讓 Nginx 能處理更大的 header，避免 Azure Container Apps 等環境中因 header 過長導致的奇怪錯誤。
+- **為什麼 Azure 需要**：Azure Container Apps 給的 HTTP header 比較大，預設 buffer 會爆。如果不在 Azure，通常不需要這個設定。
 
 ---
 
-### server 區塊：靜態檔案服務
+### server 區塊：靜態檔案服務（必要）
 
 ```nginx
 server {
@@ -197,15 +223,19 @@ if ($request_method = 'OPTIONS') {
 | `proxy_read_timeout 60s` | 等待後端回應的超時時間 |
 | `proxy_buffering off` | 即時把後端回應傳給前端，不先緩存在 Nginx 記憶體中 |
 
-#### SSL 相關
+#### SSL 相關（⚠️ Azure 特有）
 
 ```nginx
 proxy_ssl_server_name on;
 proxy_ssl_verify off;
 ```
 
-- `proxy_ssl_server_name on`：啟用 SNI（Server Name Indication），讓 Nginx 在 TLS handshake 時告訴後端要連哪個域名。這在後端使用共享 IP 的多域名 SSL 憑證時必要。
-- `proxy_ssl_verify off`：不驗證後端 SSL 憑證。在開發或內部網路環境中，後端可能使用 self-signed 憑證，驗證會失敗。Production 環境若後端有正式憑證，可以考慮開啟。
+- `proxy_ssl_server_name on`：啟用 SNI（Server Name Indication），讓 Nginx 在 TLS handshake 時告訴後端要連哪個域名。
+- `proxy_ssl_verify off`：**不驗證後端 SSL 憑證**。
+
+**為什麼 Azure 需要**：Azure Container Apps 內部後端通訊使用 self-signed 憑證，Nginx 預設會驗證失敗，導致代理連不上。關掉驗證讓代理能通，但**有安全隱患**（中間人攻擊風險）。
+
+**如果不在 Azure**：後端若有正式憑證，這兩行可以拿掉，讓 Nginx 預設驗證 SSL，更安全。
 
 ---
 
