@@ -12,7 +12,7 @@
 
 1. **隱藏後端**：瀏覽器只知道 `/api/jobs`，不知道後端真實 URL
 2. **處理 CORS**：瀏覽器打同域 `/api/*`，Nginx 轉發到後端，跨域問題消失
-3. **附加 IAM Token**：Nginx 代理時偷偷帶上 Google Identity Token，後端認為這是「合法的 service-to-service 呼叫」
+3. **附加 IAM Token**：GCP 後端預設啟用 IAM 驗證，沒帶 token 的 request 會被直接拒絕，所以 Nginx 代理時必須帶上有效的 Google Identity Token，後端才會放行
 
 這三件事的生命週期完全不同：
 
