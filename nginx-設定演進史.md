@@ -95,13 +95,11 @@ done
 
 **核心原則**：靜態的 nginx 設定不應該和動態的 token 混在一起組裝。
 
-| 方案 | 做法 | 評價 |
-|------|------|------|
-| **A. 拆出 token 檔案** | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 改善有限——還是要 reload，只是範圍變小，沒解決根本問題 |
-| **B. API Gateway** | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN。不需要 Nginx | 好，但多一個基礎設施要學、要付錢，而且綁定 GCP |
-| **C. Workload Identity** | 讓 Nginx 容器綁定 GCP Service Account，GCP 自動處理 service-to-service 認證 | **最佳**。不需要抓 token、不需要 reload、nginx.conf 完全靜態 |
-
-**方案 C 是 GCP 官方最佳實踐**：Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
+| 情況 | 推薦做法 |
+|------|----------|
+| 選了 Nginx + 可以用 Workload Identity | **方案 C**：綁定 GCP Service Account，GCP 自動處理認證。nginx.conf 完全靜態，不需要抓 token、不需要 reload |
+| 選了 Nginx + 不能用 Workload Identity（legacy 環境） | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案。改善有限，但比組裝整個 nginx.conf 好 |
+| 不想用 Nginx 管 token | **方案 B**：部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN。**不需要 Nginx** |
 
 ---
 
