@@ -94,12 +94,30 @@ wait $NGINX_PID
 
 由 entrypoint.sh 動態生成，有幾個特點：
 
-**1. 後端 URL 寫死在 `set` 變數裡**
+**1. 後端 URL 寫死在 `set` 變數和 proxy_pass 裡**
+
+這是當時最大的不一致：token 動態刷新，但 URL 完全硬編碼。如果後端服務遷移或換域名，必須重新 build Docker image。
+
 ```nginx
+# 前半段用 set 變數（寫死）
 set $job_backend_url "https://job-service-532457043033.asia-east1.run.app";
 set $applicant_backend_url "https://applicant-service-532457043033.asia-east1.run.app";
-# ...共 4 組
+
+location /api/jobs {
+    proxy_pass $job_backend_url;          # ← 用變數，但值是硬編碼
+}
+
+# 後半段直接寫在 proxy_pass 裡（更硬）
+location /api/feedbacks {
+    proxy_pass https://interview-service-532457043033.asia-east1.run.app;
+}
 ```
+
+**不一致在哪裡**：
+- Token：動態抓、會過期、會刷新 → 所以 entrypoint.sh 幾百行在處理它
+- URL：寫死、不會變、也沒打算讓它變 → 但卻和 token 混在一起組裝
+
+這就像「每小時換鑰匙，但門的地址刻在門牌上拿不下來」。token 換了，後端 URL 卻是死的，兩者生命週期完全不同，卻被同一個 entrypoint.sh 管理。
 
 **2. 每個 location 都有獨立 CORS 設定（重複 7 次）**
 ```nginx
