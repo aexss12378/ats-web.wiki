@@ -56,9 +56,21 @@ done
 
 這就像「每次開車前都要現場組裝方向盤和引擎」。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以你只好「每次出發前都把整台車重新組裝一次，順便換新鑰匙」。功能上能開，但非常累贅。
 
-**現在的做法比較好**：
+**現在的做法比較好**（離開 GCP 後不再需要 token，簡化為 `envsubst`）：
 
 離開 GCP 後不再需要 token，於是把「動態組裝整台車」簡化成「只換鑰匙」——也就是現在的 `envsubst`（只替換 `${PORT}` 這種環境變數，不動 nginx 設定本身）。
+
+**但在 GCP 時期，當初可以怎麼做更好？**
+
+| 方案 | 做法 | 優點 | 缺點 |
+|------|------|------|------|
+| **A. 只更新 token 檔案**（最實際） | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 大部分 nginx 設定是靜態的，除錯容易；reload 風險只影響一個檔案 | 還是需要 reload，只是範圍變小 |
+| **B. 用 API Gateway**（架構層面） | 部署 GCP Cloud Endpoints，所有後端通過 Gateway 暴露，Gateway 處理 IAM 認證 | Nginx 完全不需要管 token，變回單純的反向代理 | 多一個基礎設施要學、要付錢 |
+| **C. Workload Identity**（GCP 最佳實踐） | 讓 Nginx 容器使用固定的 GCP Service Account，GCP 自動處理 service-to-service 認證 | 不需要手動抓 token、不需要 reload、不需要寫入檔案 | 需要理解 GCP IAM 和 Workload Identity，設定較複雜 |
+
+**方案 C 是 GCP 的官方最佳實踐**：Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
+
+**結論**：當初「動態產生 nginx.conf」在功能上是對的，但選了一條維護成本最高的路。如果當初用方案 C（Workload Identity），或者至少用方案 A（只更新 token 檔案），後來遷出 GCP 時會輕鬆很多。
 
 ---
 
