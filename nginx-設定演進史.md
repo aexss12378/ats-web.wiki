@@ -48,9 +48,9 @@ done
 
 | 評價 | 說明 |
 |------|------|
-| ✅ 功能上是對的 | 這是 GCP 官方文件也有提到的 pattern，確實能讓 Nginx 代理帶上有效 token |
-| ⚠️ 但維護上很麻煩 | entrypoint.sh 幾百行，一半在組裝 nginx 設定字串，除錯困難 |
-| ⚠️ nginx reload 有風險 | reload 瞬間可能丟 request，而且如果 token 抓失敗，nginx 會載入舊設定 |
+| [OK] 功能上是對的 | 這是 GCP 官方文件也有提到的 pattern，確實能讓 Nginx 代理帶上有效 token |
+| [WARNING] 但維護上很麻煩 | entrypoint.sh 幾百行，一半在組裝 nginx 設定字串，除錯困難 |
+| [WARNING] nginx reload 有風險 | reload 瞬間可能丟 request，而且如果 token 抓失敗，nginx 會載入舊設定 |
 
 **簡單說**：
 
@@ -154,7 +154,7 @@ proxy_ssl_server_name on;
 proxy_ssl_verify off;
 ```
 
-> ⚠️ **這個有安全隱患**。關掉驗證表示任何人都可以假扮後端。但在 Azure Container Apps 內部網路，暫時只能這樣。
+> [WARNING] **這個有安全隱患**。關掉驗證表示任何人都可以假扮後端。但在 Azure Container Apps 內部網路，暫時只能這樣。
 
 ### 坑 4：Host header 導致 Azure 路由失敗
 
