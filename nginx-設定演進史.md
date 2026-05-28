@@ -29,7 +29,7 @@
 
 ### 錯誤使用：entrypoint.sh 做了什麼
 
-實際上的做法和原意背道而馳。
+實際上的做法，**抓 token 這件事是必要的**，因為純 open-source Nginx 沒有內建機制呼叫 GCP metadata server。錯誤不在「需要 entrypoint.sh」，而是在「**怎麼做**」。
 
 **問題 1：靜態設定和動態 token 混在一起組裝**
 
@@ -44,7 +44,7 @@ EOF
 fi
 ```
 
-結果：改一個 CORS header 要改 7 個地方，token 過期要重寫整個 nginx.conf，shell 語法錯誤要到 runtime 才發現。
+**錯誤點**：不是「需要抓 token」，是「**把 token 和靜態 nginx 設定混在一起**」。正確做法應該拆出 `token.conf`，entrypoint.sh 只重寫那個 1 行檔案。
 
 **問題 2：後端 URL 完全硬編碼**
 
@@ -77,14 +77,11 @@ microserviceUrls: {
 
 > [INFO] **方案 C 才是 GCP 原生的最佳實踐**。Cloud Run 預設啟用 Workload Identity，metadata service 會提供 service account 身份。
 >
-> 但**重要限制**：純 open-source Nginx 本身不擅長「每次 request 前動態取得/刷新 Google ID token」。所以如果選方案 C，常見做法是：
-> - Nginx + sidecar/token helper（Cloud Run 支援 multi-container）
-> - Nginx + Lua/njs 模組自行取 metadata token
-> - 用輕量 BFF/API Gateway 取代 Nginx 做 `/api/*` proxy
+> 但即使綁定 SA，**Nginx 仍需負責抓 token 並加進 header**。常見進階做法是 sidecar：一個小容器專門抓 token、刷新、寫入 shared volume，Nginx 只讀 token 檔案，保持純粹。
 >
-> 當初的 entrypoint.sh 幾百行在做「取得 token → 寫入 nginx.conf → reload」這個循環，其實就是在模擬 sidecar 的工作，但做在 shell script 裡很脆弱。
+> 當初的 entrypoint.sh 幾百行在做「取得 token → 寫入 nginx.conf → reload」這個循環，**方向對了，但做法錯了**：該拆出 `token.conf`，而不是重寫整個 nginx.conf。
 
-**方案 A 的具體做法**（如果當初選了純 Nginx，需要手工管理 token）：
+**方案 A 的具體做法**（當初的 entrypoint.sh 應該這樣寫）：
 
 ```nginx
 # nginx.conf（靜態，不變）
@@ -230,7 +227,7 @@ error_log /var/log/nginx/error.log debug;
 | 除錯 | [WARNING] | shell 字串拼接 nginx 設定，語法錯誤要到 runtime 才發現 |
 | 架構 | [WARNING] | token（動態）和 URL（靜態）混在一起管理，生命週期錯配 |
 
-> **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以每次出發前都要把整台車重新組裝一次。功能上能開，但非常累贅。
+> **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。**鑰匙每小時換一把確實是必要**（後端強制驗證），但錯誤在於「每次換鑰匙都把整台車拆開重組」，而不是「把鑰匙插進鑰匙孔就好」。
 
 ### 為什麼不讓前端直接呼叫後端 URL
 
