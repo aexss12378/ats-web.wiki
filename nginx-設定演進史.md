@@ -6,42 +6,134 @@
 
 ## 最初：GCP Cloud Run + IAM Token
 
+### 背景：為什麼需要 IAM Token
+
 專案一開始就在 GCP Cloud Run，前後端都是 Cloud Run 服務。GCP 的後端預設啟用 IAM 驗證，沒帶 token 的 request 會被拒絕。所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
 
 這個 token 每 **60 分鐘過期**，必須持續更新。
 
-### 當時的做法
+### 當時的架構選擇
 
-entrypoint.sh 在 container 啟動時「現場組裝」整個 nginx.conf：
+| 方案 | 角色 | 靜態檔案 | IAM Token | 監控/限流 | 費用 | 遷移彈性 |
+|------|------|---------|-----------|-----------|------|----------|
+| **Nginx（當初選的）** | 自己兼任 | 自己 serve | entrypoint.sh 抓 token、寫入設定 | 沒有 | 免費（Cloud Run container 成本） | 高（平台無關） |
+| **GCP Cloud Endpoints** | 專職 Gateway | 需要另外放 Storage/CDN | 內建處理 | 有 | 有費用 | 低（綁定 GCP） |
 
-1. 用 gcloud CLI 抓 identity token
-2. 把 token 寫進 nginx.conf
-3. 啟動 Nginx
-4. 背景執行：每 45 分鐘抓新 token、重寫設定檔、reload nginx
+**當初為什麼選 Nginx**（不是最佳，但理由充分）：
+
+1. **免費**：跑在 Cloud Run container 裡，不需要額外付 Gateway 費用
+2. **熟悉**：團隊已經會用 Nginx，不需要學 Cloud Endpoints
+3. **彈性**：設定完全自己掌控，想怎麼改就怎麼改
+4. **後來證明選對了**：專案後來離開 GCP 搬到 Azure，Cloud Endpoints 是 GCP 專屬搬不走，Nginx 是平台無關的
+
+### 當時的 entrypoint.sh（515 行）
+
+entrypoint.sh 在 container 啟動時「現場組裝」整個 nginx.conf。核心邏輯分四段：
+
+**Step 1: 認證初始化**
+```bash
+# 嘗試三種方式取得 GCP 認證：
+# 1. 掛載的 service account key 檔案
+# 2. GOOGLE_APPLICATION_CREDENTIALS 環境變數
+# 3. Cloud Run metadata service（預設）
+if [ -f "/var/run/secrets/cloud.google.com/service-account/key.json" ]; then
+    gcloud auth activate-service-account --key-file=$GOOGLE_APPLICATION_CREDENTIALS
+elif [ ! -z "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+    gcloud auth activate-service-account --key-file=$GOOGLE_APPLICATION_CREDENTIALS
+else
+    # 在 Cloud Run 中會自動使用 metadata service
+fi
+```
+
+**Step 2: update_token_and_nginx() 函數**
+```bash
+update_token_and_nginx() {
+    # 為每個後端服務抓專用的 ID token（audience 不同）
+    JOB_TOKEN=$(gcloud auth print-identity-token \
+        --audiences=https://job-service-xxx.asia-east1.run.app)
+    APPLICANT_TOKEN=$(gcloud auth print-identity-token \
+        --audiences=https://applicant-service-xxx.asia-east1.run.app)
+    # ...共 4 個服務
+}
+```
+
+**Step 3: 動態生成 nginx.conf**
+
+這是問題最大的部分：entrypoint.sh 用 `cat > /etc/nginx/nginx.conf <<EOF` 把整個 345 行的 nginx.conf 現場組裝出來。token 被寫死在 `proxy_set_header Authorization` 裡：
 
 ```bash
-# Step 1: 抓 token
-JOB_TOKEN=$(gcloud auth print-identity-token --audiences=後端URL)
-
-# Step 2: 組裝整個 nginx.conf
-cat > /etc/nginx/nginx.conf <<EOF
-server {
-    location /api/jobs {
-        proxy_pass https://job-service-xxx.run.app;
-        proxy_set_header Authorization "Bearer $JOB_TOKEN";
-    }
-}
+# 有 token 就寫入 Authorization header，沒有就跳過這段
+if [ ! -z "$JOB_TOKEN" ]; then
+    cat >> /etc/nginx/nginx.conf <<EOF
+            proxy_set_header Authorization "Bearer $JOB_TOKEN";
 EOF
+fi
+```
 
-# Step 3: 啟動
-nginx -g 'daemon off;'
+**Step 4: 啟動與背景刷新**
+```bash
+# 初始化
+cd update_token_and_nginx
 
-# Step 4: 每 45 分鐘更新
-while true; do
-    sleep 2700
-    # 重新抓 token、重寫 nginx.conf
-    nginx -s reload
-done
+# 啟動 nginx（daemon off 讓它佔住 foreground）
+nginx -g 'daemon off;' &
+NGINX_PID=$!
+
+# 背景任務：每 45 分鐘抓新 token、重寫 nginx.conf、reload nginx
+(
+    while true; do
+        sleep 2700  # 45 分鐘（token 1 小時過期）
+        update_token_and_nginx
+    done
+) &
+
+wait $NGINX_PID
+```
+
+### 當時的 nginx.conf（345 行）
+
+由 entrypoint.sh 動態生成，有幾個特點：
+
+**1. 後端 URL 寫死在 `set` 變數裡**
+```nginx
+set $job_backend_url "https://job-service-532457043033.asia-east1.run.app";
+set $applicant_backend_url "https://applicant-service-532457043033.asia-east1.run.app";
+# ...共 4 組
+```
+
+**2. 每個 location 都有獨立 CORS 設定（重複 7 次）**
+```nginx
+location /api/jobs {
+    if ($request_method = 'OPTIONS') {
+        add_header 'Access-Control-Allow-Origin' '*' always;
+        add_header 'Access-Control-Allow-Methods' 'GET, POST, PUT, DELETE, PATCH, OPTIONS' always;
+        add_header 'Access-Control-Allow-Headers' 'DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization,X-Forwarded-For,X-Real-IP' always;
+        add_header 'Access-Control-Max-Age' 86400 always;
+        return 204;
+    }
+    proxy_pass https://job-service-532457043033.asia-east1.run.app;
+    proxy_set_header Host job-service-532457043033.asia-east1.run.app;
+    # ...
+}
+```
+
+**3. proxy_set_header Host 明確指向後端域名**
+```nginx
+proxy_set_header Host interview-service-532457043033.asia-east1.run.app;
+```
+這在 GCP 時期是必要的，因為後端需要知道自己的域名來做 routing。
+
+**4. 詳細的 access log 格式**
+```nginx
+log_format detailed '$remote_addr - $remote_user [$time_local] '
+                   '"$request_method $uri$is_args$args $server_protocol" '
+                   '$status $body_bytes_sent '
+                   '"$http_referer" "$http_user_agent" '
+                   'upstream: $upstream_addr '
+                   'upstream_response_time: $upstream_response_time '
+                   'request_time: $request_time';
+access_log /var/log/nginx/access.log detailed;
+error_log /var/log/nginx/error.log debug;
 ```
 
 ### 評價
@@ -49,45 +141,21 @@ done
 | 面向 | 結論 | 說明 |
 |------|------|------|
 | 功能 | [OK] | GCP 官方文件有這個 pattern，確實能帶上有效 token |
-| 維護 | [WARNING] | entrypoint.sh 幾百行在組裝 nginx 設定字串，除錯困難 |
+| 維護 | [WARNING] | entrypoint.sh 515 行，nginx.conf 345 行，全部混在一起。改一個 CORS header 要改 7 個地方 |
 | 穩定 | [WARNING] | reload 瞬間可能丟 request；token 抓失敗會載入舊設定 |
+| 除錯 | [WARNING] | shell 字串拼接 nginx 設定，語法錯誤要到 runtime 才發現 |
 
 > **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以每次出發前都要把整台車重新組裝一次。功能上能開，但非常累贅。
 
 ### 為什麼不讓前端直接呼叫後端 URL
 
-當初所有後端 Cloud Run 都有獨立的公網 URL（如 `https://job-service-xxx.run.app`），但我們**不應該讓瀏覽器知道這些 URL**。原因有三：
+當初所有後端 Cloud Run 都有獨立的公網 URL，但我們**不應該讓瀏覽器知道這些 URL**。原因有三：
 
 1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
 2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
 3. **統一控管** — 驗證、授權、限流、監控都在一個點（Nginx 或 Gateway）處理
 
 所以反向代理不只是為了 CORS，更是為了**架構安全**。當初需要 Nginx（或任何 API Gateway）是必然的，只是選了 Nginx 來兼任這個角色。
-
-### 當初選 Nginx 是對的嗎？
-
-**結論：不是最佳選擇，但理由充分。**
-
-| 方案 | 角色 | 靜態檔案 | IAM Token | 監控/限流 | 費用 | 遷移彈性 |
-|------|------|---------|-----------|-----------|------|----------|
-| **Nginx（當初選的）** | 自己兼任 | 自己 serve | entrypoint.sh 抓 token、寫入設定 | 沒有 | 免費（Cloud Run container 成本） | 高（平台無關） |
-| **GCP Cloud Endpoints** | 專職 Gateway | 需要另外放 Storage/CDN | 內建處理 | 有 | 有費用 | 低（綁定 GCP） |
-
-**當初為什麼選 Nginx**：
-
-1. **免費**：跑在 Cloud Run container 裡，不需要額外付 Gateway 費用
-2. **熟悉**：團隊已經會用 Nginx，不需要學 Cloud Endpoints
-3. **彈性**：設定完全自己掌控，想怎麼改就怎麼改
-
-**選 Cloud Endpoints 會更好的原因**：
-
-1. **IAM token 不需要自己抓**：Cloud Endpoints 會自動處理 service-to-service 認證，entrypoint.sh 不需要幾百行抓 token 的邏輯
-2. **監控和限流內建**：不需要自己在 Nginx 裡寫 rate limiting
-3. **靜態檔案放 Cloud Storage + CDN**：比 Nginx serve 更快、更便宜
-
-**但後來證明選 Nginx 是對的**：
-
-因為專案後來離開 GCP 搬到 Azure。Cloud Endpoints 是 GCP 專屬，搬不走。Nginx 是平台無關的，GCP、Azure、AWS、自己家 VM 都能跑。當初的「不是最佳」變成了後來的「幸好有彈性」。
 
 ### 當初可以怎麼做更好（實作層面）
 
@@ -98,7 +166,7 @@ done
 | 情況 | 推薦做法 |
 |------|----------|
 | 選了 Nginx + 可以用 Workload Identity | **方案 C**：綁定 GCP Service Account，GCP 自動處理認證。nginx.conf 完全靜態，不需要抓 token、不需要 reload |
-| 選了 Nginx + 不能用 Workload Identity（legacy 環境） | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案。改善有限，但比組裝整個 nginx.conf 好 |
+| 選了 Nginx + 不能用 Workload Identity（legacy 環境） | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案。nginx.conf 主體保持靜態 |
 | 不想用 Nginx 管 token | **方案 B**：部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN。**不需要 Nginx** |
 
 ---
