@@ -4,26 +4,32 @@
 
 ---
 
-## 最初：在 GCP Cloud Run，為了讓 Nginx 代理帶上身份驗證 token
+## 最初：GCP Cloud Run + IAM Token
 
-**背景**：專案一開始就在 GCP Cloud Run。前後端都用 Cloud Run 部署。
+### 背景
 
-**為什麼要這麼做**：
+專案一開始就在 GCP Cloud Run。前後端都用 Cloud Run 部署。GCP 的後端服務預設啟用了 IAM 驗證——沒帶 token 的 request 會被拒絕。
 
-GCP 的後端服務預設啟用了 IAM 驗證，意思是「沒帶 token 的 request 會被拒絕」。所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
+所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
 
-**問題**：這個 token 每 60 分鐘過期，必須一直更新。
+### 核心問題
 
-**當時的解法（動態產生 nginx.conf）**：
+這個 token 每 **60 分鐘過期**，必須一直更新。
+
+### 當時的做法
+
+entrypoint.sh 在 container 啟動時「現場組裝」整個 nginx.conf：
+
+1. 用 gcloud CLI 抓 identity token
+2. 把 token 寫進 nginx.conf
+3. 啟動 Nginx
+4. 背景執行：每 45 分鐘抓新 token、重寫設定檔、reload nginx
 
 ```bash
-# entrypoint.sh 做的事情：
-
-# Step 1: 用 gcloud CLI 抓 identity token
+# Step 1: 抓 token
 JOB_TOKEN=$(gcloud auth print-identity-token --audiences=後端URL)
 
-# Step 2: 把 token 寫進 nginx.conf
-# 整個 nginx.conf 是在啟動時「現場組裝」的
+# Step 2: 組裝整個 nginx.conf
 cat > /etc/nginx/nginx.conf <<EOF
 server {
     location /api/jobs {
@@ -33,49 +39,47 @@ server {
 }
 EOF
 
-# Step 3: 啟動 Nginx
+# Step 3: 啟動
 nginx -g 'daemon off;'
 
-# Step 4: 背景執行「每 45 分鐘抓新 token、重寫設定檔、reload nginx」
+# Step 4: 每 45 分鐘更新
 while true; do
     sleep 2700
     # 重新抓 token、重寫 nginx.conf
-    nginx -s reload  # 不關機，重新載入設定
+    nginx -s reload
 done
 ```
 
-**這是對的還是錯的？**
+### 評價
 
-| 評價 | 說明 |
-|------|------|
-| [OK] 功能上是對的 | 這是 GCP 官方文件也有提到的 pattern，確實能讓 Nginx 代理帶上有效 token |
-| [WARNING] 但維護上很麻煩 | entrypoint.sh 幾百行，一半在組裝 nginx 設定字串，除錯困難 |
-| [WARNING] nginx reload 有風險 | reload 瞬間可能丟 request，而且如果 token 抓失敗，nginx 會載入舊設定 |
+| 面向 | 結論 | 說明 |
+|------|------|------|
+| 功能 | [OK] | GCP 官方文件有這個 pattern，確實能帶上有效 token |
+| 維護 | [WARNING] | entrypoint.sh 幾百行在組裝 nginx 設定字串，除錯困難 |
+| 穩定 | [WARNING] | reload 瞬間可能丟 request；token 抓失敗會載入舊設定 |
 
-**簡單說**：
+> **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以每次出發前都要把整台車重新組裝一次。功能上能開，但非常累贅。
 
-這就像「每次開車前都要現場組裝方向盤和引擎」。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以你只好「每次出發前都把整台車重新組裝一次，順便換新鑰匙」。功能上能開，但非常累贅。
+### 需要 token 是對的，只是實作方式可以更好
 
-**需要 token 是對的，只是實作方式可以更好**
+Token 驗證本身是合理的安全需求。現在 Azure 環境沒有強制 token，是練習階段暫時放寬，不是「不需要驗證比較好」。
 
-Token 驗證本身是合理的安全需求。現在 Azure 環境沒有強制 token，是因為練習階段暫時放寬，不是「不需要驗證比較好」。
+**真正的改進點**：把「靜態 nginx 設定」和「動態 token」分開，不要混在一起組裝。
 
-**真正的改進點**：把「靜態 nginx 設定」和「動態 token」分開，而不是混在一起組裝。
+| 做法 | nginx.conf 的狀態 | entrypoint.sh 的職責 |
+|------|-------------------|---------------------|
+| 當初（GCP） | 每次啟動重新產生，無法預覽 | 組裝整個 nginx.conf（幾百行靜態 + 一行動態） |
+| 現在 | 靜態 template，可預覽、可審查 | 只替換 `${PORT}`、`${JOB_SERVICE_URL}` 等環境變數 |
 
-| 做法 | entrypoint.sh 的職責 | nginx.conf 的狀態 |
-|------|---------------------|-------------------|
-| 當初（GCP） | 組裝整個 nginx.conf（幾百行靜態 + 一行動態） | 每次啟動重新產生，無法預覽 |
-| 現在 | 只替換 `${PORT}`、`${JOB_SERVICE_URL}` 等環境變數 | 靜態 template，可預覽、可審查 |
-
-**結論**：需要 token 沒錯，但「把靜態設定和動態值混在同一個檔案、用同一個腳本組裝」是維護上的問題。更好的做法是讓 nginx.conf 保持靜態，token 透過其他機制注入（如 Workload Identity 或獨立的 include 檔案）。
+### 當初可以怎麼做更好
 
 | 方案 | 做法 | 優點 | 缺點 |
 |------|------|------|------|
-| **A. 只更新 token 檔案**（最實際） | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 大部分 nginx 設定是靜態的，除錯容易；reload 風險只影響一個檔案 | 還是需要 reload，只是範圍變小 |
-| **B. 用 API Gateway**（架構層面） | 部署 GCP Cloud Endpoints，所有後端通過 Gateway 暴露，Gateway 處理 IAM 認證 | Nginx 完全不需要管 token，變回單純的反向代理 | 多一個基礎設施要學、要付錢 |
-| **C. Workload Identity**（GCP 最佳實踐） | 讓 Nginx 容器使用固定的 GCP Service Account，GCP 自動處理 service-to-service 認證 | 不需要手動抓 token、不需要 reload、不需要寫入檔案 | 需要理解 GCP IAM 和 Workload Identity，設定較複雜 |
+| **A. 只更新 token 檔案** | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 大部分 nginx 設定是靜態的，除錯容易；reload 風險只影響一個檔案 | 還是需要 reload，只是範圍變小 |
+| **B. API Gateway** | 部署 GCP Cloud Endpoints，所有後端通過 Gateway 暴露，Gateway 處理 IAM 認證 | Nginx 完全不需要管 token，變回單純的反向代理 | 多一個基礎設施要學、要付錢 |
+| **C. Workload Identity** | 讓 Nginx 容器使用固定的 GCP Service Account，GCP 自動處理 service-to-service 認證 | 不需要手動抓 token、不需要 reload、不需要寫入檔案 | 需要理解 GCP IAM 和 Workload Identity，設定較複雜 |
 
-**方案 C 是 GCP 的官方最佳實踐**：Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
+> **方案 C 是 GCP 官方最佳實踐**。Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
 
 **結論**：當初「動態產生 nginx.conf」在功能上是對的，但選了一條維護成本最高的路。如果當初用方案 C（Workload Identity），或者至少用方案 A（只更新 token 檔案），後來遷出 GCP 時會輕鬆很多。
 
