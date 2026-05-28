@@ -17,18 +17,130 @@ Angular 專案經過 `ng build` 產出的是靜態檔案（HTML、CSS、JS）。
 
 ---
 
-## Dockerfile 中的 Nginx 角色
+## Docker 部署流程：三個檔案的運作順序
 
-```dockerfile
-FROM nginx:alpine
-RUN rm -f /etc/nginx/conf.d/default.conf /etc/nginx/nginx.conf
-COPY nginx.conf /etc/nginx/nginx.conf.template
-COPY --from=build /app/dist/my-angular-app/browser /usr/share/nginx/html
+這個專案用 Docker 把 Angular 打包成可以部署的容器。裡面有三個關鍵檔案，按照這個順序運作：
+
+```
+Dockerfile          ← 定義「容器裡有什麼、怎麼 build」
+    │
+    ▼
+entrypoint.sh       ← 容器啟動時「準備設定檔、啟動 Nginx」
+    │
+    ▼
+nginx.conf          ← Nginx 啟動後「決定每個請求怎麼處理」
 ```
 
-- 移除 Nginx 預設設定，改用專案自訂的 `nginx.conf`
-- `nginx.conf` 在 runtime 會被 `envsubst` 處理（透過 `entrypoint.sh`），把環境變數替換成實際值
-- 靜態檔案放在 `/usr/share/nginx/html`，由 Nginx 直接提供
+---
+
+### 1. Dockerfile：定義容器裡有什麼
+
+```dockerfile
+FROM node:18-alpine AS build
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+RUN apk add --no-cache gettext
+RUN rm -f /etc/nginx/conf.d/default.conf /etc/nginx/nginx.conf
+COPY nginx.conf /etc/nginx/nginx.conf.template
+COPY entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+COPY --from=build /app/dist/my-angular-app/browser /usr/share/nginx/html
+ENV PORT=8080
+EXPOSE 8080
+CMD ["/entrypoint.sh"]
+```
+
+這是「多階段 build」，分兩段：
+
+**第一段（build）：把原始碼變成靜態檔案**
+
+| 步驟 | 作用 |
+|------|------|
+| `FROM node:18-alpine AS build` | 用 Node.js image，這階段叫 `build` |
+| `COPY package*.json` + `npm ci` | 安裝依賴 |
+| `COPY . .` + `npm run build` | 把原始碼放進去，執行 Angular build |
+
+跑完之後，`/app/dist/my-angular-app/browser/` 裡面就是 `index.html`、`main.xxx.js`、`styles.xxx.css` 等靜態檔案。
+
+**第二段（runtime）：只留 Nginx 和靜態檔案**
+
+| 步驟 | 作用 |
+|------|------|
+| `FROM nginx:alpine` | 換成 Nginx image，第一段的所有東西（Node.js、原始碼）都丟掉 |
+| `apk add gettext` | 安裝 `envsubst`，用來把環境變數塞進設定檔 |
+| `rm -f /etc/nginx/...` | 刪掉 Nginx 預設設定 |
+| `COPY nginx.conf ...template` | 把你的設定放進去，但副檔名是 `.template`（還沒有環境變數） |
+| `COPY entrypoint.sh` | 放啟動腳本 |
+| `COPY --from=build ...` | 把第一段 build 好的靜態檔案，複製到 Nginx 預設的根目錄 |
+| `CMD ["/entrypoint.sh"]` | 容器啟動時，執行這個腳本 |
+
+> **關鍵**：最後的 image 裡**沒有 Node.js**，只有 Nginx + 靜態檔案 + 兩個設定檔。這就是為什麼 runtime 不需要 Node.js。
+
+---
+
+### 2. entrypoint.sh：容器啟動時的準備工作
+
+```sh
+#!/bin/sh
+set -e
+
+: "${PORT:=8080}"
+: "${NGINX_RESOLVER:=127.0.0.11}"
+: "${JOB_SERVICE_URL:=http://job-service:8080}"
+: "${APPLICANT_SERVICE_URL:=http://applicant-service:8080}"
+: "${TRACKED_APPLICANT_SERVICE_URL:=http://tracked-applicant-service:8080}"
+: "${INTERVIEW_SERVICE_URL:=http://interview-service:8080}"
+
+export PORT NGINX_RESOLVER JOB_SERVICE_URL APPLICANT_SERVICE_URL TRACKED_APPLICANT_SERVICE_URL INTERVIEW_SERVICE_URL
+
+envsubst '${PORT} ${NGINX_RESOLVER} ${JOB_SERVICE_URL} ${APPLICANT_SERVICE_URL} ${TRACKED_APPLICANT_SERVICE_URL} ${INTERVIEW_SERVICE_URL}' \
+  < /etc/nginx/nginx.conf.template \
+  > /etc/nginx/nginx.conf
+
+exec nginx -g 'daemon off;'
+```
+
+這個腳本做三件事：
+
+**Step 1：設定預設值**
+
+`: "${PORT:=8080}"` 的意思是：如果環境沒給 `PORT`，就用 `8080`。其他變數同理。
+
+這讓你在本地開發時可以直接跑 container，不用設定一堆環境變數。
+
+**Step 2：把變數塞進設定檔**
+
+```sh
+envsubst '...' < nginx.conf.template > nginx.conf
+```
+
+- `nginx.conf.template` 裡面有 `${PORT}`、`${JOB_SERVICE_URL}` 等佔位符
+- `envsubst` 把它們換成實際的值
+- 產生真正的 `nginx.conf`
+
+**Step 3：啟動 Nginx**
+
+```sh
+exec nginx -g 'daemon off;'
+```
+
+- `exec`：用 Nginx 取代目前的 shell process，這樣 container 結束時會正確回傳 Nginx 的結束碼
+- `daemon off`：Nginx 不要背景執行，保持在前台——這是 Docker container 的標準做法
+
+> **沒有這個腳本**：Nginx 啟動時會讀到 `${PORT}` 而不是 `8080`，直接啟動失敗。
+
+---
+
+### 3. nginx.conf：請求進來時的處理規則
+
+這個檔案在 container 啟動時被 `envsubst` 處理過，所有 `${...}` 都已經變成實際值。Nginx 啟動後，按照這裡的規則處理每個 HTTP 請求。
+
+下面的章節會逐段解釋這個設定檔。
 
 ---
 
