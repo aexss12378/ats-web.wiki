@@ -4,59 +4,67 @@
 
 ---
 
-## 最初：在 GCP Cloud Run，只為了解決 CORS
+## 最初：在 GCP Cloud Run，entrypoint.sh 動態產生整個 nginx.conf
 
-**問題**：前端呼叫後端 API 時瀏覽器攔截，報 CORS 錯誤。
+**背景**：專案一開始就在 GCP。Docker image 跑在 Cloud Run 上。
 
-**解法**：用 Nginx 反向代理。前端統一呼叫 `/api/*`，Nginx 幫忙轉發到後端。
+**為什麼要動態產生 nginx.conf**：
+
+GCP Cloud Run 的後端服務有 IAM 驗證，每個 request 都要帶 `Authorization: Bearer <token>`。而這個 token 每小時過期，所以 container 啟動時要去抓 token，寫進 nginx.conf，而且每 45 分鐘要更新一次。
+
+**當時的 entrypoint.sh**：
+
+```bash
+# 1. 用 gcloud auth 抓 identity token
+JOB_TOKEN=$(gcloud auth print-identity-token --audiences=...)
+
+# 2. 動態寫入整個 nginx.conf（不是 template，是完整檔案）
+cat > /etc/nginx/nginx.conf <<EOF
+...幾百行的 nginx 設定...
+proxy_set_header Authorization "Bearer $JOB_TOKEN";
+...
+EOF
+
+# 3. 啟動 nginx
+nginx -g 'daemon off;'
+
+# 4. 背景執行：每 45 分鐘抓新 token、reload nginx
+while true; do
+    sleep 2700
+    # 重新抓 token、重寫 nginx.conf、reload
+    nginx -s reload
+done
+```
 
 **當時的 nginx.conf**：
 
-```nginx
-server {
-    listen 8080;
-    root /usr/share/nginx/html;
-    
-    location / {
-        try_files $uri $uri/ /index.html;  # SPA 路由
-    }
-    
-    location /api/jobs {
-        proxy_pass https://job-service-xxx.run.app;  # 直接指到 GCP URL
-        proxy_set_header Host job-service-xxx.run.app;
-        # CORS 標頭...
-    }
-}
-```
+不存在！或者說，container 裡的 `/etc/nginx/nginx.conf` 是在啟動時由 entrypoint.sh 動態寫入的，不是從 Dockerfile COPY 進去的。
 
-就這樣，單純的 SPA 路由 + 反向代理 + CORS。proxy_pass 直接寫死 GCP URL。大概 30 行。
+proxy_pass 直接寫死 GCP URL，每個 request 都帶 `Authorization: Bearer <token>`。
 
 ---
 
-## 第一次膨脹：抽掉 GCP，改為 Docker
+## 第一次改動：抽掉 GCP token，改為靜態 nginx.conf
 
-**問題**：專案要從 GCP 遷出，不能再寫死 GCP URL。需要支援不同環境的後端位址。
+**問題**：專案離開 GCP，不再需要 `gcloud auth print-identity-token`。後端變成 Docker 容器名稱（如 `job-service`），不再需要 Bearer token。
 
-**解法**：
-1. 把後端 URL 從「寫死」改成「環境變數」
-2. 但 Nginx 不支援直接在 `proxy_pass` 裡用變數，所以要用 `set` 先設到變數
+**改動**：
 
-```nginx
-# 原本：
-# proxy_pass https://job-service-xxx.run.app;
+1. **entrypoint.sh**：從「動態產生整個 nginx.conf」簡化成「用 `envsubst` 替換環境變數」
+2. **nginx.conf**：從「不存在，由 entrypoint.sh 動態寫入」變成「靜態 template 檔案」
 
-# 改成：
-set $job_backend_url "${JOB_SERVICE_URL}";
-proxy_pass $job_backend_url;
+```sh
+# 原本：cat > /etc/nginx/nginx.conf <<EOF（動態寫入幾百行）
+# 改成：envsubst < nginx.conf.template > nginx.conf（只替換變數）
 ```
 
-**新的問題**：Docker 容器裡 Nginx 解析不到 `job-service` 這種名稱。容器間通訊要用 Docker 內部 DNS。
+**Docker 容器通訊的新問題**：
+
+Nginx 用 `proxy_pass http://job-service:8080`，但解析不到 `job-service` 這個名稱。容器間通訊要用 Docker 內部 DNS。
 
 ```nginx
 resolver 127.0.0.11;  # Docker 內部 DNS
 ```
-
-設定開始變長，但還算合理。
 
 ---
 
@@ -116,24 +124,28 @@ proxy_ssl_verify off;
 
 ## 現在的樣子
 
-從 30 行變成 180+ 行，但核心邏輯還是一樣：
+從 GCP 那種「entrypoint.sh 動態產生幾百行 nginx.conf」變成現在的「靜態 template + envsubst」，然後在 Azure 加了 workaround。
 
 ```
-30 行：SPA 路由 + 反向代理 + CORS
-      +
-150 行：Azure workaround（DNS、header、SSL、log）
-      =
-180 行：現在的 nginx.conf
+最初（GCP）：
+  entrypoint.sh 抓 token → 動態寫入 nginx.conf → nginx
+       ↓
+第一次改動（離開 GCP）：
+  拿掉 gcloud auth → envsubst 替換變數 → 加 Docker resolver
+       ↓
+第二次改動（搬到 Azure）：
+  resolver 改為環境變數 → 加 header buffer → 關 SSL 驗證 → 修 Host header
 ```
 
 ---
 
 ## 結論
 
-| 類別 | 行數估計 | 說明 |
-|------|---------|------|
-| **核心需求** | ~30 行 | SPA 路由、反向代理、CORS，任何平台都要 |
-| **容器環境** | ~10 行 | Health check、error_log stderr，跑 container 就要 |
-| **Azure workaround** | ~50 行 | Header buffer、SSL verify、resolver、Host header |
+| 類別 | 來源 | 說明 |
+|------|------|------|
+| **核心邏輯** | 一開始就有 | SPA 路由、反向代理、CORS，30 行就能搞定 |
+| **envsubst + template** | 離開 GCP 時加 | 取代動態產生 nginx.conf，更乾淨 |
+| **resolver** | Docker 時期加 | 解析容器名稱，後來改為環境變數支援 Azure |
+| **Azure workaround** | 搬到 Azure 時加 | Header buffer、SSL verify off、error_log stderr，平台補丁 |
 
-如果你有一天離開 Azure，核心那 30 行帶走就好，其他都是平台特定的補丁。
+如果你有一天離開 Azure，核心邏輯那 30 行帶走就好，其他都是平台特定的補丁。
