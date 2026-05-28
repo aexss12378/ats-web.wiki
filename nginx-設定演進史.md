@@ -72,7 +72,6 @@ done
 |------|------|---------|-----------|-----------|------|----------|
 | **Nginx（當初選的）** | 自己兼任 | 自己 serve | entrypoint.sh 抓 token、寫入設定 | 沒有 | 免費（Cloud Run container 成本） | 高（平台無關） |
 | **GCP Cloud Endpoints** | 專職 Gateway | 需要另外放 Storage/CDN | 內建處理 | 有 | 有費用 | 低（綁定 GCP） |
-| **Firebase Hosting + Cloud Functions** | 靜態托管 + Function proxy | Firebase 免費 serve | Cloud Functions 抓 token | 有限 | 免費 tier | 低（綁定 GCP） |
 
 **當初為什麼選 Nginx**：
 
@@ -88,11 +87,21 @@ done
 
 **但後來證明選 Nginx 是對的**：
 
-因為專案後來離開 GCP 搬到 Azure。Cloud Endpoints 和 Firebase 都是 GCP 專屬，搬不走。Nginx 是平台無關的，GCP、Azure、AWS、自己家 VM 都能跑。當初的「不是最佳」變成了後來的「幸好有彈性」。
+因為專案後來離開 GCP 搬到 Azure。Cloud Endpoints 是 GCP 專屬，搬不走。Nginx 是平台無關的，GCP、Azure、AWS、自己家 VM 都能跑。當初的「不是最佳」變成了後來的「幸好有彈性」。
 
 ### 當初可以怎麼做更好（實作層面）
 
-即使選了 Nginx，entrypoint.sh 的實作方式也可以更好：
+即使選了 Nginx，entrypoint.sh 的實作方式也可以更好。
+
+**核心原則**：靜態的 nginx 設定不應該和動態的 token 混在一起組裝。
+
+| 方案 | 做法 | 優點 | 缺點 |
+|------|------|------|------|
+| **A. 只更新 token 檔案**（最實際） | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 大部分 nginx 設定是靜態的，除錯容易；reload 風險只影響一個檔案 | 還是需要 reload，只是範圍變小 |
+| **B. 用 API Gateway** | 部署 GCP Cloud Endpoints，所有後端通過 Gateway 暴露，Gateway 處理 IAM 認證 | Nginx 完全不需要管 token，變回單純的反向代理 | 多一個基礎設施要學、要付錢 |
+| **C. Workload Identity**（GCP 最佳實踐） | 讓 Nginx 容器使用固定的 GCP Service Account，GCP 自動處理 service-to-service 認證 | 不需要手動抓 token、不需要 reload、不需要寫入檔案 | 需要理解 GCP IAM 和 Workload Identity，設定較複雜 |
+
+**方案 C 是 GCP 官方最佳實踐**：Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
 
 ---
 
