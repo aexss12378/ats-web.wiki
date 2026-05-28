@@ -4,6 +4,63 @@
 
 ---
 
+## 為什麼需要反向代理
+
+### 為什麼不讓前端直接呼叫後端 URL
+
+當初所有後端 Cloud Run 都有獨立的公網 URL，但前端程式碼**從未直接使用這些 URL**。證據：
+
+```typescript
+// environment.ts / environment.prod.ts
+export const environment = {
+  apiUrl: '/api',  // 前端只用這個
+  microserviceUrls: {
+    jobService: 'https://job-service-532457043033.asia-east1.run.app',
+    // ... 這些只存在於設定檔註解，從未被 service import
+  }
+};
+
+// job.service.ts
+private apiUrl = environment.apiUrl;  // = '/api'
+getJobs() {
+  return this.http.get(`${this.apiUrl}/jobs`);  // 實際打 /api/jobs
+}
+```
+
+所有 Angular service 都只使用 `environment.apiUrl`（`/api`），後端真實域名**理論上**只該寫在 Nginx 設定裡。
+
+> [WARNING] **但這裡有個矛盾**。
+>
+> `environment.ts` 裡確實也寫了 `microserviceUrls`，雖然沒被任何 service import，但它存在於前端程式碼倉庫裡。換句話說：**「後端 URL 只寫在 Nginx」這個原則並沒有被嚴格執行**，Nginx 的 entrypoint.sh 和前端 environment.ts 各自有一份副本。
+>
+> 這是「做一半」的另一個證據：前端 service 不知道 URL，但前端倉庫知道。真正的隔離應該是後端 URL **完全不該出現在前端 repo** 裡。
+
+**這樣設計的原因**（以及為什麼不該讓前端直接打後端）：
+
+1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
+2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
+3. **統一控管** — 驗證、授權、限流、監控都在一個點（Nginx 或 Gateway）處理
+
+所以反向代理不只是為了 CORS，更是為了**架構安全**。當初需要 Nginx（或任何 API Gateway）是必然的，只是選了 Nginx 來兼任這個角色。
+
+---
+
+### 附錄：為什麼不直接在後端設 CORS allow
+
+如果後端直接寫 `@CrossOrigin(origins = "*")` 或 `Access-Control-Allow-Origin: *`，瀏覽器確實不會攔截，但會產生更多問題：
+
+| 風險 | 說明 |
+|------|------|
+| **後端 URL 暴露** | 瀏覽器 Network tab 直接看到 `https://job-service-xxx.run.app`，任何人都能知道後端在哪裡 |
+| **IAM 驗證失效** | GCP 後端需要 ID token，瀏覽器拿不出來。設 CORS allow 不解決「沒有 token 被後端拒絕」的問題 |
+| **安全設定散落** | CORS 標頭、安全標頭、限流規則要設在 N 個後端。某個後端忘記設 `X-Frame-Options` 或設錯 `Allow-Credentials` 就暴露 |
+| **統一控管消失** | 驗證、授權、限流、監控無法在一個點處理，每個後端各自為政 |
+| **已知漏洞** | `Access-Control-Allow-Origin: *` + `Allow-Credentials: true` 是標準的安全漏洞，任何網站都可以帶著使用者的 cookie 打你的 API |
+
+**結論**：CORS allow 只解決「瀏覽器不攔截」，不解決架構安全。反向代理的真正價值是讓後端藏在內網，只接受來自「被信任的代理層」的呼叫。
+
+---
+
 ## 最初：GCP Cloud Run + IAM Token
 
 ### 原意：Nginx 應該做什麼
@@ -53,106 +110,6 @@ microserviceUrls: {
 ```
 
 雖然沒被任何 service import，但它存在於前端 repo 裡。真正的隔離應該是後端 URL 完全不該出現在這裡。
-
----
-
-### 正確修正：四種方案
-
-這四件事的生命週期完全不同，混在一起管理是當初最大的錯誤：
-
-| 項目 | 性質 | 多久變一次 | 正確處理方式 |
-|------|------|----------|-------------|
-| nginx.conf 靜態設定 | 不變 | 幾個月才改一次 | image 內建或啟動時產生 |
-| 後端 URL | 半動態 | 服務遷移時才改 | 環境變數注入。Nginx：envsubst 套入 `nginx.conf` template；BFF：程式碼直接讀取 `os.environ` |
-| IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
-| Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
-
-**方案一：代理與認證分開**
-
-這是推薦的架構方向：Nginx 只管靜態檔案，proxy 和身份認證交給專職的服務。
-
-| 方案 | 定位 | 說明 | 核心差異 |
-|------|------|------|----------|
-| **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | **BFF 綁定 SA** 負責抓 token，Nginx 完全不需要認證權限 |
-| **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 托管 Gateway，Nginx 和認證都外包 |
-
-**優點**：
-
-- **職責分離清楚**：Nginx 做它擅長的（serve 靜態檔案、SPA routing），BFF 做它擅長的（proxy、token 管理、快取）
-- **token 可測試**：BFF 的 token 管理寫在程式碼裡，可以單元測試、可以正確快取與提前刷新
-- **Nginx 完全靜態**：設定檔不需要 reload，container 啟動後就不再動
-- **減少攻擊面**：Nginx **不持有能打後端的憑證**。即使 Nginx 被入侵，攻擊者最多打到 BFF 這一層。BFF 可以設 ingress 為 `internal`（只有 Cloud Run 內部網路能打到），Nginx 則必須暴露在外網（因為要 serve 靜態檔案給瀏覽器）。這是**架構位置決定的**，不是 BFF 比 Nginx 安全。
-
-**缺點**：
-
-- **多一個服務**：需要額外部署 BFF Cloud Run（方案 D）或付 Cloud Endpoints 費用（方案 B）
-- **多一次 network hop**：Browser → Nginx → BFF → Backend，延遲增加一層
-- **複雜度**：需要維護 BFF 程式碼（方案 D）或學習 Cloud Endpoints 設定（方案 B）
-
-**方案二：Nginx 兼任代理與認證**
-
-如果堅持只用 Nginx，這兩個方案在單一容器內解決問題：
-
-| 方案 | 定位 | 說明 | 核心差異 |
-|------|------|------|----------|
-| **C** | GCP 原生 | Nginx 容器綁定 SA，用 Workload Identity 從 metadata server 抓 token | 平台提供身份，但**仍需自行抓取並附加 token** |
-| **A** | 最小改動 | 必須用純 Nginx 時的折衷 | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
-
-**優點**：
-
-- **單一容器**：Nginx 兼任所有角色，不需要額外部署 BFF 或 Cloud Endpoints
-- **架構簡單**：Browser → Nginx → Backend，network hop 最少
-- **費用低**：不需要額外的 Cloud Run instance 或 Cloud Endpoints 計費
-- **部署快**：一個 Dockerfile、一個 container image 就搞定
-
-**缺點**：
-
-- **token 管理脆弱**：寫在 shell script 裡（或 sidecar 裡），不容易測試、不容易除錯、reload 瞬間可能丟 request
-- **職責混亂**：Nginx 同時管靜態檔案、proxy、身份認證，一個改動可能影響全部
-- **綁定平台**：方案 C 的 Workload Identity 是 GCP 專屬，搬到 Azure 或 AWS 要重寫整套機制
-- **攻擊面較大**：前端 container 必須綁定 SA、可以打 metadata server、持有有效 token
-
-> [!IMPORTANT]
-> **方案 D 補充**：方案 D 是實務上最乾淨的做法。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
->
-> BFF 架構：
-> ```
-> Browser
->   ↓ /api/*
-> Angular / Nginx（只 serve 靜態）
->   ↓
-> BFF Cloud Run（綁定 bff-sa，去 metadata server 抓 token）
->   ↓ 帶 ID token
-> Backend Cloud Run（只允許 bff-sa invoke）
-> ```
->
-> 權限設計：`backend-service` 把 `roles/run.invoker` 授予給 `bff-sa`。BFF 程式碼打 `169.254.169.254` 取得 audience 為 backend URL 的 ID token，附加到 outbound request。
->
-> 這樣 token 管理寫在程式碼裡（可以單元測試），不是 shell script 拼字串。
-
-> [!NOTE]
-> **方案 C 補充**：方案 C 才是 GCP 原生的最佳實踐（如果你堅持只用 Nginx）。Cloud Run 預設啟用 Workload Identity，metadata server 會提供 service account 身份。
->
-> 但即使綁定 SA，**Nginx 仍需負責抓 token 並加進 header**。常見進階做法是 sidecar：一個小容器專門抓 token、刷新、寫入 shared volume，Nginx 只讀 token 檔案，保持純粹。
->
-> 當初的 entrypoint.sh 幾百行在做「取得 token → 寫入 nginx.conf → reload」這個循環，**方向對了，但做法錯了**：該拆出 `token.conf`，而不是重寫整個 nginx.conf。
-
-**方案 A 的具體做法**（當初的 entrypoint.sh 應該這樣寫）：
-
-```nginx
-# nginx.conf（靜態，不變）
-location /api/jobs {
-    proxy_pass https://job-service-xxx.run.app;
-    include /etc/nginx/token.conf;  # ← 只這一行是動態的
-}
-```
-
-```bash
-# entrypoint.sh（只替換 token）
-echo 'proxy_set_header Authorization "Bearer '${JOB_TOKEN}'";' > /etc/nginx/token.conf
-```
-
-這樣 nginx.conf 永遠不用動，token 過期只重寫一個 1 行的檔案，reload 也不會影響靜態設定。
 
 ---
 
@@ -285,58 +242,113 @@ error_log /var/log/nginx/error.log debug;
 
 > **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。**鑰匙每小時換一把確實是必要**（後端強制驗證），但錯誤在於「每次換鑰匙都把整台車拆開重組」，而不是「把鑰匙插進鑰匙孔就好」。
 
-### 為什麼不讓前端直接呼叫後端 URL
+---
 
-當初所有後端 Cloud Run 都有獨立的公網 URL，但前端程式碼**從未直接使用這些 URL**。證據：
+### 正確修正：四種方案
 
-```typescript
-// environment.ts / environment.prod.ts
-export const environment = {
-  apiUrl: '/api',  // 前端只用這個
-  microserviceUrls: {
-    jobService: 'https://job-service-532457043033.asia-east1.run.app',
-    // ... 這些只存在於設定檔註解，從未被 service import
-  }
-};
+這四件事的生命週期完全不同，混在一起管理是當初最大的錯誤：
 
-// job.service.ts
-private apiUrl = environment.apiUrl;  // = '/api'
-getJobs() {
-  return this.http.get(`${this.apiUrl}/jobs`);  // 實際打 /api/jobs
-}
-```
+| 項目 | 性質 | 多久變一次 | 正確處理方式 |
+|------|------|----------|-------------|
+| nginx.conf 靜態設定 | 不變 | 幾個月才改一次 | image 內建或啟動時產生 |
+| 後端 URL | 半動態 | 服務遷移時才改 | 環境變數注入。Nginx：envsubst 套入 `nginx.conf` template；BFF：程式碼直接讀取 `os.environ` |
+| IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
+| Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
-所有 Angular service 都只使用 `environment.apiUrl`（`/api`），後端真實域名**理論上**只該寫在 Nginx 設定裡。
+**正確的設計應該是**：三項職責分給不同的人管——
 
-> [WARNING] **但這裡有個矛盾**。
->
-> `environment.ts` 裡確實也寫了 `microserviceUrls`，雖然沒被任何 service import，但它存在於前端程式碼倉庫裡。換句話說：**「後端 URL 只寫在 Nginx」這個原則並沒有被嚴格執行**，Nginx 的 entrypoint.sh 和前端 environment.ts 各自有一份副本。
->
-> 這是「做一半」的另一個證據：前端 service 不知道 URL，但前端倉庫知道。真正的隔離應該是後端 URL **完全不該出現在前端 repo** 裡。
-
-**這樣設計的原因**（以及為什麼不該讓前端直接打後端）：
-
-1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
-2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
-3. **統一控管** — 驗證、授權、限流、監控都在一個點（Nginx 或 Gateway）處理
-
-所以反向代理不只是為了 CORS，更是為了**架構安全**。當初需要 Nginx（或任何 API Gateway）是必然的，只是選了 Nginx 來兼任這個角色。
+- **nginx.conf**：只負責 routing、static files。靜態，不變。
+- **後端 URL**：環境變數注入，啟動時套入 template。半動態。
+- **IAM token**：代理層（BFF 或 sidecar）主動抓取。動態，定時刷新。
 
 ---
 
-### 附錄：為什麼不直接在後端設 CORS allow
+**方案一：代理與認證分開**
 
-如果後端直接寫 `@CrossOrigin(origins = "*")` 或 `Access-Control-Allow-Origin: *`，瀏覽器確實不會攔截，但會產生更多問題：
+這是推薦的架構方向：Nginx 只管靜態檔案，proxy 和身份認證交給專職的服務。
 
-| 風險 | 說明 |
-|------|------|
-| **後端 URL 暴露** | 瀏覽器 Network tab 直接看到 `https://job-service-xxx.run.app`，任何人都能知道後端在哪裡 |
-| **IAM 驗證失效** | GCP 後端需要 ID token，瀏覽器拿不出來。設 CORS allow 不解決「沒有 token 被後端拒絕」的問題 |
-| **安全設定散落** | CORS 標頭、安全標頭、限流規則要設在 N 個後端。某個後端忘記設 `X-Frame-Options` 或設錯 `Allow-Credentials` 就暴露 |
-| **統一控管消失** | 驗證、授權、限流、監控無法在一個點處理，每個後端各自為政 |
-| **已知漏洞** | `Access-Control-Allow-Origin: *` + `Allow-Credentials: true` 是標準的安全漏洞，任何網站都可以帶著使用者的 cookie 打你的 API |
+| 方案 | 定位 | 說明 | 核心差異 |
+|------|------|------|----------|
+| **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | **BFF 綁定 SA** 負責抓 token，Nginx 完全不需要認證權限 |
+| **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 托管 Gateway，Nginx 和認證都外包 |
 
-**結論**：CORS allow 只解決「瀏覽器不攔截」，不解決架構安全。反向代理的真正價值是讓後端藏在內網，只接受來自「被信任的代理層」的呼叫。
+**優點**：
+
+- **職責分離清楚**：Nginx 做它擅長的（serve 靜態檔案、SPA routing），BFF 做它擅長的（proxy、token 管理、快取）
+- **token 可測試**：BFF 的 token 管理寫在程式碼裡，可以單元測試、可以正確快取與提前刷新
+- **Nginx 完全靜態**：設定檔不需要 reload，container 啟動後就不再動
+- **減少攻擊面**：Nginx **不持有能打後端的憑證**。即使 Nginx 被入侵，攻擊者最多打到 BFF 這一層。BFF 可以設 ingress 為 `internal`（只有 Cloud Run 內部網路能打到），Nginx 則必須暴露在外網（因為要 serve 靜態檔案給瀏覽器）。這是**架構位置決定的**，不是 BFF 比 Nginx 安全。
+
+**缺點**：
+
+- **多一個服務**：需要額外部署 BFF Cloud Run（方案 D）或付 Cloud Endpoints 費用（方案 B）
+- **多一次 network hop**：Browser → Nginx → BFF → Backend，延遲增加一層
+- **複雜度**：需要維護 BFF 程式碼（方案 D）或學習 Cloud Endpoints 設定（方案 B）
+
+**方案二：Nginx 兼任代理與認證**
+
+如果堅持只用 Nginx，這兩個方案在單一容器內解決問題：
+
+| 方案 | 定位 | 說明 | 核心差異 |
+|------|------|------|----------|
+| **C** | GCP 原生 | Nginx 容器綁定 SA，用 Workload Identity 從 metadata server 抓 token | 平台提供身份，但**仍需自行抓取並附加 token** |
+| **A** | 最小改動 | 必須用純 Nginx 時的折衷 | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
+
+**優點**：
+
+- **單一容器**：Nginx 兼任所有角色，不需要額外部署 BFF 或 Cloud Endpoints
+- **架構簡單**：Browser → Nginx → Backend，network hop 最少
+- **費用低**：不需要額外的 Cloud Run instance 或 Cloud Endpoints 計費
+- **部署快**：一個 Dockerfile、一個 container image 就搞定
+
+**缺點**：
+
+- **token 管理脆弱**：寫在 shell script 裡（或 sidecar 裡），不容易測試、不容易除錯、reload 瞬間可能丟 request
+- **職責混亂**：Nginx 同時管靜態檔案、proxy、身份認證，一個改動可能影響全部
+- **綁定平台**：方案 C 的 Workload Identity 是 GCP 專屬，搬到 Azure 或 AWS 要重寫整套機制
+- **攻擊面較大**：前端 container 必須綁定 SA、可以打 metadata server、持有有效 token
+
+> [!IMPORTANT]
+> **方案 D 補充**：方案 D 是實務上最乾淨的做法。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
+>
+> BFF 架構：
+> ```
+> Browser
+>   ↓ /api/*
+> Angular / Nginx（只 serve 靜態）
+>   ↓
+> BFF Cloud Run（綁定 bff-sa，去 metadata server 抓 token）
+>   ↓ 帶 ID token
+> Backend Cloud Run（只允許 bff-sa invoke）
+> ```
+>
+> 權限設計：`backend-service` 把 `roles/run.invoker` 授予給 `bff-sa`。BFF 程式碼打 `169.254.169.254` 取得 audience 為 backend URL 的 ID token，附加到 outbound request。
+>
+> 這樣 token 管理寫在程式碼裡（可以單元測試），不是 shell script 拼字串。
+
+> [!NOTE]
+> **方案 C 補充**：方案 C 才是 GCP 原生的最佳實踐（如果你堅持只用 Nginx）。Cloud Run 預設啟用 Workload Identity，metadata server 會提供 service account 身份。
+>
+> 但即使綁定 SA，**Nginx 仍需負責抓 token 並加進 header**。常見進階做法是 sidecar：一個小容器專門抓 token、刷新、寫入 shared volume，Nginx 只讀 token 檔案，保持純粹。
+>
+> 當初的 entrypoint.sh 幾百行在做「取得 token → 寫入 nginx.conf → reload」這個循環，**方向對了，但做法錯了**：該拆出 `token.conf`，而不是重寫整個 nginx.conf。
+
+**方案 A 的具體做法**（當初的 entrypoint.sh 應該這樣寫）：
+
+```nginx
+# nginx.conf（靜態，不變）
+location /api/jobs {
+    proxy_pass https://job-service-xxx.run.app;
+    include /etc/nginx/token.conf;  # ← 只這一行是動態的
+}
+```
+
+```bash
+# entrypoint.sh（只替換 token）
+echo 'proxy_set_header Authorization "Bearer '${JOB_TOKEN}'";' > /etc/nginx/token.conf
+```
+
+這樣 nginx.conf 永遠不用動，token 過期只重寫一個 1 行的檔案，reload 也不會影響靜態設定。
 
 ---
 
