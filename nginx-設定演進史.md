@@ -45,7 +45,7 @@ getJobs() {
 
 ---
 
-### 附錄：為什麼不直接在後端設 CORS allow
+### 延伸：為什麼不直接在後端設 CORS allow
 
 如果後端直接寫 `@CrossOrigin(origins = "*")` 或 `Access-Control-Allow-Origin: *`，瀏覽器確實不會攔截，但會產生更多問題：
 
