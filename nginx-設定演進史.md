@@ -112,7 +112,8 @@ microserviceUrls: {
 - **綁定平台**：方案 C 的 Workload Identity 是 GCP 專屬，搬到 Azure 或 AWS 要重寫整套機制
 - **攻擊面較大**：前端 container 必須綁定 SA、可以打 metadata server、持有有效 token
 
-> [INFO] **方案 D 是實務上最乾淨的做法**。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
+> [!IMPORTANT]
+> **方案 D 補充**：方案 D 是實務上最乾淨的做法。Nginx 回歸本業（serve 靜態檔案 + SPA routing），BFF 負責 proxy 和身份認證。
 >
 > BFF 架構：
 > ```
@@ -129,7 +130,8 @@ microserviceUrls: {
 >
 > 這樣 token 管理寫在程式碼裡（可以單元測試），不是 shell script 拼字串。
 
-> [INFO] **方案 C 才是 GCP 原生的最佳實踐**（如果你堅持只用 Nginx）。Cloud Run 預設啟用 Workload Identity，metadata server 會提供 service account 身份。
+> [!NOTE]
+> **方案 C 補充**：方案 C 才是 GCP 原生的最佳實踐（如果你堅持只用 Nginx）。Cloud Run 預設啟用 Workload Identity，metadata server 會提供 service account 身份。
 >
 > 但即使綁定 SA，**Nginx 仍需負責抓 token 並加進 header**。常見進階做法是 sidecar：一個小容器專門抓 token、刷新、寫入 shared volume，Nginx 只讀 token 檔案，保持純粹。
 >
