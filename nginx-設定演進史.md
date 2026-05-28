@@ -23,7 +23,13 @@
 | IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
 | Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
-**正確的設計應該是**：`nginx.conf` 保持相對靜態，只負責 routing、static files、proxy 規則。後端 URL 由環境變數在容器啟動時注入。IAM token 不能寫死在 `nginx.conf`，也不能期待 GCP 自動附加到 Nginx 的 outbound request；正確做法是讓運行在 GCP 內的代理層使用綁定的 service account，透過 metadata server 取得 Cloud Run backend 所需的 ID token，並在轉發 `/api/*` 時加上 `Authorization` header。
+**正確的設計應該是**：三項職責分給不同的人管——
+
+- **nginx.conf**：只負責 routing、static files。靜態，不變。
+- **後端 URL**：環境變數注入，啟動時套入 template。半動態。
+- **IAM token**：代理層（BFF 或 sidecar）主動抓取。動態，定時刷新。
+
+細節見下方「正確修正：四種方案」。
 
 ---
 
