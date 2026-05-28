@@ -68,13 +68,17 @@ microserviceUrls: {
 
 ### 正確修正：三種方案
 
-| 情況 | 推薦做法 | 核心差異 |
-|------|----------|----------|
-| **最佳**：選了 Nginx + 可以用 Workload Identity | **方案 C**：綁定 GCP Service Account，GCP 自動處理認證 | nginx.conf 完全靜態，不需要抓 token、不需要 reload |
-| **次佳**：選了 Nginx + 不能用 Workload Identity | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案 | nginx.conf 主體保持靜態，token 用 `include /etc/nginx/token.conf` 注入 |
-| **另一條路**：不想用 Nginx 管 token | **方案 B**：部署 GCP Cloud Endpoints 當 Gateway | IAM 內建處理，靜態檔案放 Cloud Storage + CDN |
+| 方案 | 正確程度 | 說明 | 核心差異 |
+|------|---------|------|----------|
+| **方案 C** | **正確做法** | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | **不需要自己抓 token**。GCP 自動在 metadata service 提供身份，後端認證由平台處理 |
+| **方案 A** | 次佳折衷 | 如果環境限制無法使用 Workload Identity | 拆出 `token.conf`，entrypoint.sh 只重寫這個檔案，nginx.conf 主體保持靜態 |
+| **方案 B** | 另一條路 | 不想讓 Nginx 管任何 token | 部署 GCP Cloud Endpoints 當 Gateway，靜態檔案放 Cloud Storage + CDN |
 
-**方案 A 的具體做法**（當初可以做的）：
+> [INFO] **方案 C 才是 GCP 原生的最佳實踐**。Cloud Run 預設啟用 Workload Identity，metadata service（`169.254.169.254`）會自動提供 service account 的 token，**不需要 entrypoint.sh 自己抓**。
+>
+> 當初的 entrypoint.sh 幾百行在模擬 Workload Identity，但其實平台已經內建。這就像「自己造輪子，但 GCP 已經把輪子裝好了」。
+
+**方案 A 的具體做法**（如果當初不能用 Workload Identity 才需要）：
 
 ```nginx
 # nginx.conf（靜態，不變）
