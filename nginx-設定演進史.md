@@ -4,13 +4,13 @@
 
 ---
 
-## 最初：只為了解決 CORS
+## 最初：在 GCP Cloud Run，只為了解決 CORS
 
-**問題**：前端在 `localhost:4200` 開發時，呼叫後端 API (`localhost:8080`) 瀏覽器會攔截，報 CORS 錯誤。
+**問題**：前端呼叫後端 API 時瀏覽器攔截，報 CORS 錯誤。
 
 **解法**：用 Nginx 反向代理。前端統一呼叫 `/api/*`，Nginx 幫忙轉發到後端。
 
-**當時的 nginx.conf 大概長這樣**：
+**當時的 nginx.conf**：
 
 ```nginx
 server {
@@ -22,31 +22,45 @@ server {
     }
     
     location /api/jobs {
-        proxy_pass http://job-service:8080;  # 反向代理
+        proxy_pass https://job-service-xxx.run.app;  # 直接指到 GCP URL
+        proxy_set_header Host job-service-xxx.run.app;
         # CORS 標頭...
     }
 }
 ```
 
-就這樣，單純的 SPA 路由 + 反向代理 + CORS。大概 30 行。
+就這樣，單純的 SPA 路由 + 反向代理 + CORS。proxy_pass 直接寫死 GCP URL。大概 30 行。
 
 ---
 
-## 第一次膨脹：從 GCP 搬到 Docker
+## 第一次膨脹：抽掉 GCP，改為 Docker
 
-**問題**：容器裡 Nginx 用 `proxy_pass http://job-service:8080`，但解析不到 `job-service` 這個名稱。容器間要用內部 DNS。
+**問題**：專案要從 GCP 遷出，不能再寫死 GCP URL。需要支援不同環境的後端位址。
 
-**解法**：加 `resolver 127.0.0.11`（Docker 內部 DNS）。
+**解法**：
+1. 把後端 URL 從「寫死」改成「環境變數」
+2. 但 Nginx 不支援直接在 `proxy_pass` 裡用變數，所以要用 `set` 先設到變數
 
 ```nginx
-resolver 127.0.0.11;  # Docker DNS
+# 原本：
+# proxy_pass https://job-service-xxx.run.app;
+
+# 改成：
+set $job_backend_url "${JOB_SERVICE_URL}";
+proxy_pass $job_backend_url;
+```
+
+**新的問題**：Docker 容器裡 Nginx 解析不到 `job-service` 這種名稱。容器間通訊要用 Docker 內部 DNS。
+
+```nginx
+resolver 127.0.0.11;  # Docker 內部 DNS
 ```
 
 設定開始變長，但還算合理。
 
 ---
 
-## 第二次膨脹：從 Docker 搬到 Azure
+## 第二次膨脹：搬到 Azure Container Apps
 
 到了 Azure Container Apps，發現 Docker 那套不完全管用，開始踩坑。
 
