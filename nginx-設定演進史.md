@@ -4,59 +4,88 @@
 
 ---
 
-## 最初：在 GCP Cloud Run，entrypoint.sh 動態產生整個 nginx.conf
+## 最初：在 GCP Cloud Run，為了讓 Nginx 代理帶上身份驗證 token
 
-**背景**：專案一開始就在 GCP。Docker image 跑在 Cloud Run 上。
+**背景**：專案一開始就在 GCP Cloud Run。前後端都用 Cloud Run 部署。
 
-**為什麼要動態產生 nginx.conf**：
+**為什麼要這麼做**：
 
-GCP Cloud Run 的後端服務有 IAM 驗證，每個 request 都要帶 `Authorization: Bearer <token>`。而這個 token 每小時過期，所以 container 啟動時要去抓 token，寫進 nginx.conf，而且每 45 分鐘要更新一次。
+GCP 的後端服務預設啟用了 IAM 驗證，意思是「沒帶 token 的 request 會被拒絕」。所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
 
-**當時的 entrypoint.sh**：
+**問題**：這個 token 每 60 分鐘過期，必須一直更新。
+
+**當時的解法（動態產生 nginx.conf）**：
 
 ```bash
-# 1. 用 gcloud auth 抓 identity token
-JOB_TOKEN=$(gcloud auth print-identity-token --audiences=...)
+# entrypoint.sh 做的事情：
 
-# 2. 動態寫入整個 nginx.conf（不是 template，是完整檔案）
+# Step 1: 用 gcloud CLI 抓 identity token
+JOB_TOKEN=$(gcloud auth print-identity-token --audiences=後端URL)
+
+# Step 2: 把 token 寫進 nginx.conf
+# 整個 nginx.conf 是在啟動時「現場組裝」的
+cat > /etc/nginx/nginx.conf <<EOF
+server {
+    location /api/jobs {
+        proxy_pass https://job-service-xxx.run.app;
+        proxy_set_header Authorization "Bearer $JOB_TOKEN";
+    }
+}
+EOF
+
+# Step 3: 啟動 Nginx
+nginx -g 'daemon off;'
+
+# Step 4: 背景執行「每 45 分鐘抓新 token、重寫設定檔、reload nginx」
+while true; do
+    sleep 2700
+    # 重新抓 token、重寫 nginx.conf
+    nginx -s reload  # 不關機，重新載入設定
+done
+```
+
+**這是對的還是錯的？**
+
+| 評價 | 說明 |
+|------|------|
+| ✅ 功能上是對的 | 這是 GCP 官方文件也有提到的 pattern，確實能讓 Nginx 代理帶上有效 token |
+| ⚠️ 但維護上很麻煩 | entrypoint.sh 幾百行，一半在組裝 nginx 設定字串，除錯困難 |
+| ⚠️ nginx reload 有風險 | reload 瞬間可能丟 request，而且如果 token 抓失敗，nginx 會載入舊設定 |
+
+**簡單說**：
+
+這就像「每次開車前都要現場組裝方向盤和引擎」。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以你只好「每次出發前都把整台車重新組裝一次，順便換新鑰匙」。功能上能開，但非常累贅。
+
+**現在的做法比較好**：
+
+離開 GCP 後不再需要 token，於是把「動態組裝整台車」簡化成「只換鑰匙」——也就是現在的 `envsubst`（只替換 `${PORT}` 這種環境變數，不動 nginx 設定本身）。
+
+---
+
+## 第一次改動：離開 GCP，簡化為靜態 template
+
+**改動原因**：不再需要 gcloud token，後端變成 Docker 容器名稱（如 `http://job-service:8080`），不再需要 Bearer token。
+
+**改的兩個東西**：
+
+| 檔案 | 從 | 改成 |
+|------|------|------|
+| **entrypoint.sh** | 動態 `cat > nginx.conf` 組裝幾百行 | `envsubst` 只替換 `${PORT}` 等變數 |
+| **nginx.conf** | 不存在，由 entrypoint.sh 在啟動時產生 | 靜態 template 檔案，從 Dockerfile COPY 進去 |
+
+```sh
+# 原本（GCP 時期）：
 cat > /etc/nginx/nginx.conf <<EOF
 ...幾百行的 nginx 設定...
 proxy_set_header Authorization "Bearer $JOB_TOKEN";
 ...
 EOF
 
-# 3. 啟動 nginx
-nginx -g 'daemon off;'
-
-# 4. 背景執行：每 45 分鐘抓新 token、reload nginx
-while true; do
-    sleep 2700
-    # 重新抓 token、重寫 nginx.conf、reload
-    nginx -s reload
-done
+# 改成（現在）：
+envsubst '${PORT} ${JOB_SERVICE_URL}...' < nginx.conf.template > nginx.conf
 ```
 
-**當時的 nginx.conf**：
-
-不存在！或者說，container 裡的 `/etc/nginx/nginx.conf` 是在啟動時由 entrypoint.sh 動態寫入的，不是從 Dockerfile COPY 進去的。
-
-proxy_pass 直接寫死 GCP URL，每個 request 都帶 `Authorization: Bearer <token>`。
-
----
-
-## 第一次改動：抽掉 GCP token，改為靜態 nginx.conf
-
-**問題**：專案離開 GCP，不再需要 `gcloud auth print-identity-token`。後端變成 Docker 容器名稱（如 `job-service`），不再需要 Bearer token。
-
-**改動**：
-
-1. **entrypoint.sh**：從「動態產生整個 nginx.conf」簡化成「用 `envsubst` 替換環境變數」
-2. **nginx.conf**：從「不存在，由 entrypoint.sh 動態寫入」變成「靜態 template 檔案」
-
-```sh
-# 原本：cat > /etc/nginx/nginx.conf <<EOF（動態寫入幾百行）
-# 改成：envsubst < nginx.conf.template > nginx.conf（只替換變數）
-```
+**變乾淨的原因**：nginx 設定本身是靜態的，只有 URL 和 port 這種「部署時才知道的值」需要替換。
 
 **Docker 容器通訊的新問題**：
 
