@@ -22,7 +22,7 @@
 | 後端 URL | 很少變 | 服務遷移時才改 |
 | IAM Token | 動態 | 每 60 分鐘過期 |
 
-**正確的設計應該是**：nginx.conf 完全靜態，token 拆出來動態替換，**後端 URL 用環境變數注入**。
+**正確的設計應該是**：nginx.conf 完全靜態，**token 由平台自動處理**（GCP Workload Identity 自動附加 Service Account Token），後端 URL 用環境變數注入。
 
 ---
 
