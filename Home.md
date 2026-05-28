@@ -4,16 +4,7 @@
 
 | 文章 | 說明 |
 |------|------|
-| [系統架構與技術選型](系統架構與技術選型) | |
-| [Git 流程與 Commit 規範](Git-流程與-Commit-規範) | |
-| [Azure 基礎概念](Azure-基礎概念) | |
-| [服務身份與存取控制](服務身份與存取控制) | |
-| [Azure Container Registry](Azure-Container-Registry) | |
-| [CI/CD 實踐](CI-CD-實踐) | |
-| [單元測試 實踐](單元測試-實踐) | |
-| [Log Analytics Workspace](Log-Analytics-Workspace) | |
-| [Azure Container Apps](Azure-Container-Apps) | |
-| [Azure Database for PostgreSQL](Azure-Database-for-PostgreSQL) | |
+| [系統架構與技術選型](系統架構與技術選型) | 為什麼用框架、為什麼選 Angular 不選 React |
 
 ## Repo
 
