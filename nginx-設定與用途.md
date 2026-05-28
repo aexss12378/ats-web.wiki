@@ -17,6 +17,80 @@ Angular 專案經過 `ng build` 產出的是靜態檔案（HTML、CSS、JS）。
 
 ---
 
+## 開發（Development）vs Runtime（Production）：Node.js 在哪裡
+
+這個區分是理解 Nginx 角色的前提。很多人誤以為 Angular 是「Node.js 應用程式」，所以伺服器上要跑 Node.js。**這是錯的。**
+
+### 開發時：你在寫程式，需要 Node.js
+
+這時候你的本機上有：
+- `src/app/dashboard/dashboard.component.ts` 等原始碼
+- `node_modules/`（幾千個依賴）
+- Angular CLI（`ng` 指令）
+- `ng serve` 開發伺服器
+
+你在 TypeScript 檔案寫程式，存檔，瀏覽器自動刷新。這個過程**需要 Node.js**，因為：
+- TypeScript 要編譯成 JavaScript
+- 檔案變動要偵測、重新編譯
+- 開發伺服器要處理路由、模組熱更新
+
+### `ng build` 之後：產出靜態檔案
+
+執行 `ng build`，Angular CLI 做一堆事：
+1. 把 TypeScript 編譯成 JavaScript
+2. 把 Component template 編譯成可執行碼
+3. 把 CSS 壓縮
+4. 在 JS/CSS 檔名加 content hash（`main.a3f2b1c.js`）
+5. 產生最終的 `index.html`
+
+最後產出的是：
+```
+dist/my-angular-app/browser/
+├── index.html          ← 純 HTML
+├── main.a3f2b1c.js     ← 純 JavaScript
+├── styles.d4e5f6.css   ← 純 CSS
+└── ...
+```
+
+**這些檔案已經不需要 Node.js 了。** 它們和你在網路上看到的任何網頁沒有區別——就是 HTML、CSS、JavaScript 檔案。
+
+### Runtime：瀏覽器下載檔案自己執行
+
+部署到伺服器後的流程：
+
+```
+使用者瀏覽器 ──HTTP──▶ Nginx
+                              │
+                              ▼
+                    回傳 index.html + main.js + styles.css
+                              │
+                              ▼
+                    瀏覽器下載後自己執行
+```
+
+| 角色 | 做什麼 |
+|------|--------|
+| **Nginx** | 從硬碟讀檔案，透過 HTTP 傳給瀏覽器。就這樣。 |
+| **瀏覽器** | 收到 `main.js` 後，自己執行裡面的 JavaScript（Angular 框架就在裡面） |
+
+### 類比
+
+| 階段 | 比喻 |
+|------|------|
+| **開發** | 你在廚房做菜，需要瓦斯爐、冰箱、鍋子（Node.js、Angular CLI、編譯器） |
+| **`ng build`** | 把菜裝進便當盒，抽真空包裝（產出靜態檔案） |
+| **Runtime** | 客人打開便當盒直接吃，不需要廚房（瀏覽器執行靜態檔案，不需要 Node.js） |
+
+Nginx 只是「便當外送員」，負責把便當送到客人手上。
+
+### 為什麼這很重要
+
+如果你理解這個區分，就會知道：
+- Angular build 完成後，可以放到任何靜態 hosting（GitHub Pages、AWS S3、Netlify、傳統虛擬主機），全部都可以
+- 這個專案用 Nginx，不是因為「Angular 需要 Nginx」，而是因為「靜態檔案需要一個 HTTP server，而我們剛好也需要反向代理解決 CORS」
+
+---
+
 ## 歷史：這個設定是怎麼變成現在這樣的
 
 **最初的動機很單純**：前端呼叫後端 API 時遇到 CORS 錯誤，想用 Nginx 反向代理解決。
@@ -98,7 +172,7 @@ CMD ["/entrypoint.sh"]
 | `COPY --from=build ...` | 把第一段 build 好的靜態檔案，複製到 Nginx 預設的根目錄 |
 | `CMD ["/entrypoint.sh"]` | 容器啟動時，執行這個腳本 |
 
-> **關鍵**：最後的 image 裡**沒有 Node.js**，只有 Nginx + 靜態檔案 + 兩個設定檔。這就是為什麼 runtime 不需要 Node.js。
+> **關鍵認知**：開發 Angular 時（`ng serve`）確實需要 Node.js，但 `ng build` 產出的是靜態檔案。在 Dockerfile 中，第一段（build）用 Node.js 把原始碼變成靜態檔案，第二段（runtime）換成 Nginx image，第一段的所有東西（Node.js、原始碼）都丟掉了。最後的 image 裡**只有 Nginx + 靜態檔案**，這就是為什麼 production runtime 不需要 Node.js。
 
 ---
 
