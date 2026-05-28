@@ -324,6 +324,27 @@ proxy_ssl_verify off;
 
 ## 結論
 
+### 選 Nginx 是對的，但用法錯了
+
+**選 Nginx 是好事**：
+
+- **平台無關**：後來從 GCP 搬到 Azure，Nginx 直接跟著走。如果當初選 Cloud Endpoints，搬不走。
+- **免費**：跑在 container 裡，不需要額外付 Gateway 費用。
+- **彈性**：設定完全自己掌控，不綁特定雲平台。
+
+**但用法錯了**：
+
+| 應該做的 | 當初實際做的 |
+|---------|-----------|
+| nginx.conf 靜態，token 動態拆出來 | 515 行 entrypoint.sh 把兩者混在一起組裝 |
+| 後端 URL 用環境變數，部署時注入 | 硬編碼在 shell heredoc 裡，改 URL 要重 build image |
+| 後端 URL 完全不該出現在前端 repo | `environment.ts` 寫了 `microserviceUrls`，雖然沒人用 |
+| reload 只該換 token | 整個 345 行 nginx.conf 被重寫，語法錯誤到 runtime 才發現 |
+
+簡單說：**不是 Nginx 不好，是拿來當槌子砸釘子**。工具選對了，但 entrypoint.sh 的實作方式讓它變成一把生鏽的瑞士刀——功能都有，但維護很痛苦。
+
+### 設定來源總結
+
 | 類別 | 來源 | 說明 |
 |------|------|------|
 | **核心邏輯** | 一開始就有 | SPA 路由、反向代理、CORS，30 行就能搞定 |
