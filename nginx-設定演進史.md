@@ -95,11 +95,11 @@ done
 
 **核心原則**：靜態的 nginx 設定不應該和動態的 token 混在一起組裝。
 
-| 方案 | 做法 | 優點 | 缺點 |
-|------|------|------|------|
-| **A. 只更新 token 檔案**（最實際） | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 大部分 nginx 設定是靜態的，除錯容易；reload 風險只影響一個檔案 | 還是需要 reload，只是範圍變小 |
-| **B. 用 API Gateway** | 部署 GCP Cloud Endpoints，所有後端通過 Gateway 暴露，Gateway 處理 IAM 認證 | Nginx 完全不需要管 token，變回單純的反向代理 | 多一個基礎設施要學、要付錢 |
-| **C. Workload Identity**（GCP 最佳實踐） | 讓 Nginx 容器使用固定的 GCP Service Account，GCP 自動處理 service-to-service 認證 | 不需要手動抓 token、不需要 reload、不需要寫入檔案 | 需要理解 GCP IAM 和 Workload Identity，設定較複雜 |
+| 方案 | 做法 | 評價 |
+|------|------|------|
+| **A. 拆出 token 檔案** | nginx.conf 靜態不動，entrypoint.sh 每 45 分鐘只重寫一個 `token.conf`，nginx 用 `include` 引用 | 改善有限——還是要 reload，只是範圍變小，沒解決根本問題 |
+| **B. API Gateway** | 部署 GCP Cloud Endpoints，Gateway 處理 IAM 認證，Nginx 只管靜態檔案和路由 | 好，但多一個基礎設施要學、要付錢，而且綁定 GCP |
+| **C. Workload Identity** | 讓 Nginx 容器綁定 GCP Service Account，GCP 自動處理 service-to-service 認證 | **最佳**。不需要抓 token、不需要 reload、nginx.conf 完全靜態 |
 
 **方案 C 是 GCP 官方最佳實踐**：Cloud Run 服務之間調用時，只要呼叫方（Nginx container）有正確的 Service Account，GCP 會自動附上有效的認證資訊。這樣 entrypoint.sh 完全不需要抓 token，nginx.conf 可以完全靜態，和現在的架構一樣乾淨。
 
