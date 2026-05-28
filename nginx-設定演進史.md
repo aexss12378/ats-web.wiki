@@ -6,36 +6,99 @@
 
 ## 最初：GCP Cloud Run + IAM Token
 
-### 背景：為什麼需要 IAM Token
+### 原意：Nginx 應該做什麼
 
-專案一開始就在 GCP Cloud Run，前後端都是 Cloud Run 服務。GCP 的後端預設啟用 IAM 驗證，沒帶 token 的 request 會被拒絕。所以 Nginx 代理到後端時，每個 request 都要帶 `Authorization: Bearer <token>`。
+當初的架構設計其實是正確的。選 Nginx 作為前端容器裡的反向代理，目的有三：
 
-這個 token 每 **60 分鐘過期**，必須持續更新。
+1. **隱藏後端**：瀏覽器只知道 `/api/jobs`，不知道後端真實 URL
+2. **處理 CORS**：瀏覽器打同域 `/api/*`，Nginx 轉發到後端，跨域問題消失
+3. **附加 IAM Token**：Nginx 代理時偷偷帶上 Google Identity Token，後端認為這是「合法的 service-to-service 呼叫」
 
-### 當時的架構選擇
+這三件事的生命週期完全不同：
 
-| 方案 | 角色 | 靜態檔案 | IAM Token | 監控/限流 | 費用 | 遷移彈性 |
-|------|------|---------|-----------|-----------|------|----------|
-| **Nginx（當初選的）** | 自己兼任 | 自己 serve | entrypoint.sh 抓 token、寫入設定 | 沒有 | 免費（Cloud Run container 成本） | 高（平台無關） |
-| **GCP Cloud Endpoints** | 專職 Gateway | 需要另外放 Storage/CDN | 內建處理 | 有 | 有費用 | 低（綁定 GCP） |
+| 項目 | 性質 | 多久變一次 |
+|------|------|----------|
+| nginx.conf 靜態設定 | 不變 | 幾個月才改一次 |
+| 後端 URL | 很少變 | 服務遷移時才改 |
+| IAM Token | 動態 | 每 60 分鐘過期 |
 
-**當初為什麼選 Nginx**（不是最佳，但理由充分）：
+**正確的設計應該是**：nginx.conf 完全靜態，token 拆出來動態替換，URL 用環境變數注入。
 
-1. **免費**：跑在 Cloud Run container 裡，不需要額外付 Gateway 費用
-2. **熟悉**：團隊已經會用 Nginx，不需要學 Cloud Endpoints
-3. **彈性**：設定完全自己掌控，想怎麼改就怎麼改
-4. **後來證明選對了**：專案後來離開 GCP 搬到 Azure，Cloud Endpoints 是 GCP 專屬搬不走，Nginx 是平台無關的
+---
+
+### 錯誤使用：entrypoint.sh 做了什麼
+
+實際上的做法和原意背道而馳。
+
+**問題 1：靜態設定和動態 token 混在一起組裝**
+
+entrypoint.sh 用 `cat > /etc/nginx/nginx.conf <<EOF` 把整個 345 行的 nginx.conf 現場組裝出來。nginx 設定本身是靜態的，但卻和每小時要換的 token 放在同一個字串拼接流程裡。
+
+```bash
+# 有 token 就寫入，沒有就跳過
+if [ ! -z "$JOB_TOKEN" ]; then
+    cat >> /etc/nginx/nginx.conf <<EOF
+            proxy_set_header Authorization "Bearer $JOB_TOKEN";
+EOF
+fi
+```
+
+結果：改一個 CORS header 要改 7 個地方，token 過期要重寫整個 nginx.conf，shell 語法錯誤要到 runtime 才發現。
+
+**問題 2：後端 URL 完全硬編碼**
+
+```nginx
+set $job_backend_url "https://job-service-532457043033.asia-east1.run.app";
+```
+
+這個 URL 寫死在 entrypoint.sh 的 heredoc 裡。如果 GCP 專案換掉（例如重建 Cloud Run 服務，域名變了），必須重新 build Docker image 才能更新。
+
+**問題 3：前端倉庫也有一份後端 URL**
+
+```typescript
+// environment.ts
+microserviceUrls: {
+  jobService: 'https://job-service-532457043033.asia-east1.run.app',
+}
+```
+
+雖然沒被任何 service import，但它存在於前端 repo 裡。真正的隔離應該是後端 URL 完全不該出現在這裡。
+
+---
+
+### 正確修正：三種方案
+
+| 情況 | 推薦做法 | 核心差異 |
+|------|----------|----------|
+| **最佳**：選了 Nginx + 可以用 Workload Identity | **方案 C**：綁定 GCP Service Account，GCP 自動處理認證 | nginx.conf 完全靜態，不需要抓 token、不需要 reload |
+| **次佳**：選了 Nginx + 不能用 Workload Identity | **方案 A**：拆出 `token.conf`，entrypoint.sh 只重寫這個檔案 | nginx.conf 主體保持靜態，token 用 `include /etc/nginx/token.conf` 注入 |
+| **另一條路**：不想用 Nginx 管 token | **方案 B**：部署 GCP Cloud Endpoints 當 Gateway | IAM 內建處理，靜態檔案放 Cloud Storage + CDN |
+
+**方案 A 的具體做法**（當初可以做的）：
+
+```nginx
+# nginx.conf（靜態，不變）
+location /api/jobs {
+    proxy_pass https://job-service-xxx.run.app;
+    include /etc/nginx/token.conf;  # ← 只這一行是動態的
+}
+```
+
+```bash
+# entrypoint.sh（只替換 token）
+echo 'proxy_set_header Authorization "Bearer '${JOB_TOKEN}'";' > /etc/nginx/token.conf
+```
+
+這樣 nginx.conf 永遠不用動，token 過期只重寫一個 1 行的檔案，reload 也不會影響靜態設定。
+
+---
 
 ### 當時的 entrypoint.sh（515 行）
 
-entrypoint.sh 在 container 啟動時「現場組裝」整個 nginx.conf。核心邏輯分四段：
+實際上的做法（錯誤示範）：
 
 **Step 1: 認證初始化**
 ```bash
-# 嘗試三種方式取得 GCP 認證：
-# 1. 掛載的 service account key 檔案
-# 2. GOOGLE_APPLICATION_CREDENTIALS 環境變數
-# 3. Cloud Run metadata service（預設）
 if [ -f "/var/run/secrets/cloud.google.com/service-account/key.json" ]; then
     gcloud auth activate-service-account --key-file=$GOOGLE_APPLICATION_CREDENTIALS
 elif [ ! -z "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
@@ -48,7 +111,6 @@ fi
 **Step 2: update_token_and_nginx() 函數**
 ```bash
 update_token_and_nginx() {
-    # 為每個後端服務抓專用的 ID token（audience 不同）
     JOB_TOKEN=$(gcloud auth print-identity-token \
         --audiences=https://job-service-xxx.asia-east1.run.app)
     APPLICANT_TOKEN=$(gcloud auth print-identity-token \
@@ -59,10 +121,9 @@ update_token_and_nginx() {
 
 **Step 3: 動態生成 nginx.conf**
 
-這是問題最大的部分：entrypoint.sh 用 `cat > /etc/nginx/nginx.conf <<EOF` 把整個 345 行的 nginx.conf 現場組裝出來。token 被寫死在 `proxy_set_header Authorization` 裡：
+entrypoint.sh 用 `cat > /etc/nginx/nginx.conf <<EOF` 把整個 345 行的 nginx.conf 現場組裝出來。token 被寫死在 `proxy_set_header Authorization` 裡：
 
 ```bash
-# 有 token 就寫入 Authorization header，沒有就跳過這段
 if [ ! -z "$JOB_TOKEN" ]; then
     cat >> /etc/nginx/nginx.conf <<EOF
             proxy_set_header Authorization "Bearer $JOB_TOKEN";
@@ -72,23 +133,19 @@ fi
 
 **Step 4: 啟動與背景刷新**
 ```bash
-# 初始化
-cd update_token_and_nginx
-
-# 啟動 nginx（daemon off 讓它佔住 foreground）
+update_token_and_nginx
 nginx -g 'daemon off;' &
 NGINX_PID=$!
-
-# 背景任務：每 45 分鐘抓新 token、重寫 nginx.conf、reload nginx
 (
     while true; do
-        sleep 2700  # 45 分鐘（token 1 小時過期）
+        sleep 2700
         update_token_and_nginx
     done
 ) &
-
 wait $NGINX_PID
 ```
+
+---
 
 ### 當時的 nginx.conf（345 行）
 
@@ -99,22 +156,20 @@ wait $NGINX_PID
 這是當時最大的不一致：token 動態刷新，但 URL 完全硬編碼。如果後端服務遷移或換域名，必須重新 build Docker image。
 
 ```nginx
-# 前半段用 set 變數（寫死）
 set $job_backend_url "https://job-service-532457043033.asia-east1.run.app";
 set $applicant_backend_url "https://applicant-service-532457043033.asia-east1.run.app";
 
 location /api/jobs {
-    proxy_pass $job_backend_url;          # ← 用變數，但值是硬編碼
+    proxy_pass $job_backend_url;
 }
 
-# 後半段直接寫在 proxy_pass 裡（更硬）
 location /api/feedbacks {
     proxy_pass https://interview-service-532457043033.asia-east1.run.app;
 }
 ```
 
 **不一致在哪裡**：
-- Token：動態抓、會過期、會刷新 → 所以 entrypoint.sh 幾百行在處理它
+- Token：動態抓、會過期、會刷新
 - URL：寫死、不會變、也沒打算讓它變 → 但卻和 token 混在一起組裝
 
 這就像「每小時換鑰匙，但門的地址刻在門牌上拿不下來」。token 換了，後端 URL 卻是死的，兩者生命週期完全不同，卻被同一個 entrypoint.sh 管理。
@@ -131,7 +186,6 @@ location /api/jobs {
     }
     proxy_pass https://job-service-532457043033.asia-east1.run.app;
     proxy_set_header Host job-service-532457043033.asia-east1.run.app;
-    # ...
 }
 ```
 
@@ -154,6 +208,8 @@ access_log /var/log/nginx/access.log detailed;
 error_log /var/log/nginx/error.log debug;
 ```
 
+---
+
 ### 評價
 
 | 面向 | 結論 | 說明 |
@@ -162,6 +218,7 @@ error_log /var/log/nginx/error.log debug;
 | 維護 | [WARNING] | entrypoint.sh 515 行，nginx.conf 345 行，全部混在一起。改一個 CORS header 要改 7 個地方 |
 | 穩定 | [WARNING] | reload 瞬間可能丟 request；token 抓失敗會載入舊設定 |
 | 除錯 | [WARNING] | shell 字串拼接 nginx 設定，語法錯誤要到 runtime 才發現 |
+| 架構 | [WARNING] | token（動態）和 URL（靜態）混在一起管理，生命週期錯配 |
 
 > **比喻**：這就像每次開車前都要現場組裝方向盤和引擎。方向盤和引擎本身沒變，但 token（鑰匙）每小時換一把，所以每次出發前都要把整台車重新組裝一次。功能上能開，但非常累贅。
 
