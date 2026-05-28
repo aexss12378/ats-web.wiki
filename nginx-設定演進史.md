@@ -73,8 +73,8 @@ microserviceUrls: {
 
 | 方案 | 定位 | 說明 | 核心差異 |
 |------|------|------|----------|
-| **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF |
-| **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 全託管 Gateway，靜態檔案放 Cloud Storage + CDN |
+| **D（推薦）** | 架構分離 | **BFF / API Proxy**：部署專職 proxy 服務（輕量 Python/Node.js） | **BFF 綁定 SA** 負責抓 token，Nginx 完全不需要認證權限 |
+| **B** | 全託管 | **Cloud Endpoints**：不想自己管任何 proxy | Google 托管 Gateway，Nginx 和認證都外包 |
 
 **優點**：
 
