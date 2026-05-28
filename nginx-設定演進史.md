@@ -324,6 +324,22 @@ getJobs() {
 
 ---
 
+### 附錄：為什麼不直接在後端設 CORS allow
+
+如果後端直接寫 `@CrossOrigin(origins = "*")` 或 `Access-Control-Allow-Origin: *`，瀏覽器確實不會攔截，但會產生更多問題：
+
+| 風險 | 說明 |
+|------|------|
+| **後端 URL 暴露** | 瀏覽器 Network tab 直接看到 `https://job-service-xxx.run.app`，任何人都能知道後端在哪裡 |
+| **IAM 驗證失效** | GCP 後端需要 ID token，瀏覽器拿不出來。設 CORS allow 不解決「沒有 token 被後端拒絕」的問題 |
+| **安全設定散落** | CORS 標頭、安全標頭、限流規則要設在 N 個後端。某個後端忘記設 `X-Frame-Options` 或設錯 `Allow-Credentials` 就暴露 |
+| **統一控管消失** | 驗證、授權、限流、監控無法在一個點處理，每個後端各自為政 |
+| **已知漏洞** | `Access-Control-Allow-Origin: *` + `Allow-Credentials: true` 是標準的安全漏洞，任何網站都可以帶著使用者的 cookie 打你的 API |
+
+**結論**：CORS allow 只解決「瀏覽器不攔截」，不解決架構安全。反向代理的真正價值是讓後端藏在內網，只接受來自「被信任的代理層」的呼叫。
+
+---
+
 ## 第一次改動：離開 GCP，簡化為靜態 template
 
 **改動原因**：不再需要 gcloud token，後端變成 Docker 容器名稱（如 `http://job-service:8080`），不再需要 Bearer token。
