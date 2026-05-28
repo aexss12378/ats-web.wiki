@@ -149,7 +149,28 @@ error_log /var/log/nginx/error.log debug;
 
 ### 為什麼不讓前端直接呼叫後端 URL
 
-當初所有後端 Cloud Run 都有獨立的公網 URL，但我們**不應該讓瀏覽器知道這些 URL**。原因有三：
+當初所有後端 Cloud Run 都有獨立的公網 URL，但前端程式碼**從未直接使用這些 URL**。證據：
+
+```typescript
+// environment.ts / environment.prod.ts
+export const environment = {
+  apiUrl: '/api',  // 前端只用這個
+  microserviceUrls: {
+    jobService: 'https://job-service-532457043033.asia-east1.run.app',
+    // ... 這些只存在於設定檔註解，從未被 service import
+  }
+};
+
+// job.service.ts
+private apiUrl = environment.apiUrl;  // = '/api'
+getJobs() {
+  return this.http.get(`${this.apiUrl}/jobs`);  // 實際打 /api/jobs
+}
+```
+
+所有 Angular service 都只使用 `environment.apiUrl`（`/api`），後端真實域名只寫在 Nginx 設定裡。
+
+**這樣設計的原因**：
 
 1. **後端不應該直接暴露在公網** — 企業系統的安全原則，所有 API 流量應該經過統一的入口（Gateway 或前端代理）
 2. **隱藏後端實作** — 前端只需要知道 `/api/jobs`，後端服務怎麼部署、有幾個、在哪裡，前端不應該知道
