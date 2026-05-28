@@ -67,7 +67,7 @@ microserviceUrls: {
 | IAM ID token | 動態 | 約 60 分鐘過期 | 代理層定期取得/快取/更新 |
 | Service Account 權限 | 靜態治理 | 權限調整時才改 | frontend proxy SA 需要 backend 的 `roles/run.invoker` |
 
-| 方案 | 正確程度 | 說明 | 核心差異 |
+| 方案 | 定位 | 說明 | 核心差異 |
 |------|---------|------|----------|
 | **方案 D（推薦）** | **最乾淨** | **BFF / API Proxy**：部署一個專職的 proxy 服務（例如輕量 Python/Node.js） | Nginx **只負責靜態檔案**，proxy 和 token 管理交給會寫程式碼的 BFF。BFF 可以正確快取與刷新 token |
 | **方案 C** | 正確做法 | 讓 Nginx 容器綁定 GCP Service Account，使用 Workload Identity | 但仍需 entrypoint.sh 或 sidecar 抓 token。純 Nginx 不會自動附加 token |
